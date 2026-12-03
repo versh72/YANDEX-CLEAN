@@ -50,6 +50,17 @@ pub enum Command {
     Watch {
         interval_ms: u64,
     },
+    Trial {
+        settle_ms: u64,
+        preset: Preset,
+        json: bool,
+        force: bool,
+    },
+    Shortcut {
+        preset: Preset,
+        path: Option<String>,
+        desktop: bool,
+    },
     Gui,
     Audit,
     Doctor,
@@ -207,7 +218,7 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
             }
         }
         "flags" | "f" => {
-            let mut preset = Preset::Aggressive;
+            let mut preset = Preset::Compact;
             let mut out = None;
             while let Some(a) = flags.next() {
                 match a.as_str() {
@@ -215,7 +226,7 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
                         let v = flags.next().ok_or("--preset needs a value")?;
                         preset = Preset::parse(&v).ok_or_else(|| {
                             format!(
-                                "'{v}' is not a preset (minimal / balanced / aggressive / diet)"
+                                "'{v}' is not a preset (minimal / balanced / compact / lean / diet)"
                             )
                         })?;
                     }
@@ -313,6 +324,53 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
             }
             Command::Watch { interval_ms }
         }
+        "trial" | "x" => {
+            let mut settle_ms = 20_000;
+            let mut preset = Preset::Diet;
+            let mut json = false;
+            let mut force = false;
+            while let Some(a) = flags.next() {
+                match a.as_str() {
+                    "--settle-ms" => settle_ms = parse_u64("--settle-ms", flags.next())?.max(3000),
+                    "--json" => json = true,
+                    "--force" => force = true,
+                    "--preset" => {
+                        let v = flags.next().ok_or("--preset needs a value")?;
+                        preset =
+                            Preset::parse(&v).ok_or_else(|| format!("'{v}' is not a preset"))?;
+                    }
+                    other => return Err(format!("trial: unknown option '{other}'")),
+                }
+            }
+            Command::Trial {
+                settle_ms,
+                preset,
+                json,
+                force,
+            }
+        }
+        "shortcut" | "s" => {
+            let mut preset = Preset::Compact;
+            let mut path = None;
+            let mut desktop = false;
+            while let Some(a) = flags.next() {
+                match a.as_str() {
+                    "--desktop" => desktop = true,
+                    "--out" => path = Some(flags.next().ok_or("--out needs a path")?),
+                    "--preset" => {
+                        let v = flags.next().ok_or("--preset needs a value")?;
+                        preset =
+                            Preset::parse(&v).ok_or_else(|| format!("'{v}' is not a preset"))?;
+                    }
+                    other => return Err(format!("shortcut: unknown option '{other}'")),
+                }
+            }
+            Command::Shortcut {
+                preset,
+                path,
+                desktop,
+            }
+        }
         "audit" | "a" => Command::Audit,
         "gui" | "g" => Command::Gui,
         "doctor" | "d" => Command::Doctor,
@@ -370,8 +428,19 @@ FIX
       --revert             restore the .yc-backup copy
 
     flags [options]        Print the launch command line
-      --preset <p>         minimal | balanced | aggressive | diet
+      --preset <p>         minimal | balanced | compact | lean | diet
       --out <file>         write a .cmd launcher
+
+    shortcut [options]     Write a real .lnk so the flags survive a reboot
+      --preset <p>         same presets as flags
+      --desktop            put it on the Desktop
+      --out <file>         explicit .lnk path
+
+    trial [options]        Cold-start stock / compact / <preset> on throwaway profiles
+      --preset <p>         third arm, default diet
+      --settle-ms <ms>     load window per arm, default 20000
+      --force              run even if the browser is already open
+      --json               machine-readable
 
 WATCH
     watch [--interval-ms <ms>]   Live monitor, Ctrl+C to stop
@@ -380,12 +449,13 @@ WATCH
 
 EXAMPLES
     yc health
+    yc trial                       # stock vs compact vs diet, same 12 tabs
+    yc shortcut --desktop --preset compact
     yc prune                       # shows what it would delete
     yc prune --apply --level full
     yc tune --dry-run
     yc trim --once --idle
-    yc bench
-    yc flags --preset diet --out yandex-clean.cmd
+    yc flags --preset lean --out yandex-clean.cmd
 "
     )
 }

@@ -16,7 +16,9 @@ mod proc;
 mod profile;
 mod prune;
 mod report;
+mod shortcuts;
 mod smart;
+mod trial;
 mod tune;
 mod watch;
 
@@ -634,6 +636,142 @@ fn cmd_bench(_ctx: &Ctx, settle_ms: u64, json: bool) {
     );
 }
 
+// ---------------------------------------------------------------- trial
+
+fn cmd_trial(ctx: &Ctx, preset: flags::Preset, settle_ms: u64, json: bool, force: bool) {
+    if ctx.exe.is_empty() || !std::path::Path::new(&ctx.exe).exists() {
+        eprintln!("browser.exe not found. Pass --exe.");
+        std::process::exit(1);
+    }
+
+    // The trial starts real browser processes. If one is already running the two
+    // instances compete for RAM and the numbers describe the interference, not
+    // the flag set. It is also the case where a stray teardown could touch
+    // windows that belong to the user's own session, so it is refused by
+    // default rather than merely warned about.
+    if proc::is_running("browser.exe") && !force {
+        eprintln!("Refusing: browser.exe is already running.");
+        eprintln!("Close the browser and run the trial again — two instances on one");
+        eprintln!("machine share nothing but they do share the ruler.");
+        eprintln!("Testing an isolated copy? Start with --user-data on that copy.");
+        eprintln!("Override only if you know the running instance is not in the way: --force");
+        std::process::exit(1);
+    }
+
+    let arms = [
+        trial::Arm {
+            label: "stock".to_string(),
+            preset: None,
+        },
+        trial::Arm {
+            label: "compact".to_string(),
+            preset: Some(flags::Preset::Compact),
+        },
+        trial::Arm {
+            label: preset.name().to_string(),
+            preset: Some(preset),
+        },
+    ];
+    let settle = Duration::from_millis(settle_ms);
+    let urls = &trial::DEFAULT_URLS[..];
+
+    if !json {
+        println!();
+        println!("  Two cold starts, same pages, same machine, throwaway profiles.");
+        println!("  Each arm opens one temporary browser window with 12 tabs, then closes");
+        println!("  only that instance. Your own profile and open browser are not touched.");
+        println!("  Duration: about {} seconds.", settle_ms * 3 / 1000 + 30);
+        println!();
+    }
+
+    let results = trial::compare(&ctx.exe, &arms, urls, settle, &mut |label, index, total| {
+        if !json {
+            println!("  [{index}/{total}] {label} — loading pages, then measuring…");
+        }
+    });
+
+    if json {
+        println!(
+            "{{ \"settle_ms\": {settle_ms}, \"pages\": {}, \"arms\": [",
+            urls.len()
+        );
+        for (i, r) in results.iter().enumerate() {
+            let comma = if i + 1 == results.len() { "" } else { "," };
+            println!(
+                "  {{ \"label\": \"{}\", \"processes\": {}, \"resident_mb\": {:.1}, \"commit_mb\": {:.1} }}{comma}",
+                r.label, r.processes, r.resident_mb, r.commit_mb
+            );
+        }
+        println!("]}}");
+        return;
+    }
+
+    trial::print(&results, settle, urls.len());
+}
+
+fn cmd_shortcut(ctx: &Ctx, preset: flags::Preset, path: Option<String>, desktop: bool) {
+    let exe = if ctx.exe.is_empty() {
+        eprintln!("browser.exe not found. Pass --exe.");
+        std::process::exit(1);
+    } else {
+        ctx.exe.clone()
+    };
+
+    let target = match path {
+        Some(p) => std::path::PathBuf::from(p),
+        None => {
+            let dir = if desktop {
+                shortcuts::desktop_dir()
+            } else {
+                None
+            };
+            let dir = dir.unwrap_or_else(|| {
+                std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+            });
+            dir.join(format!("Yandex Browser ({})", preset.name()))
+        }
+    };
+    let target = if target.extension().map(|e| e.eq_ignore_ascii_case("lnk")) == Some(true) {
+        target
+    } else {
+        target.with_extension("lnk")
+    };
+
+    let workdir = std::path::Path::new(&exe)
+        .parent()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+
+    let description = format!(
+        "Yandex Browser, {} preset — written by yandex-clean",
+        preset.name()
+    );
+
+    match shortcuts::create(
+        &target.display().to_string(),
+        &exe,
+        &flags::arguments(preset),
+        &workdir,
+        &description,
+    ) {
+        Ok(()) => {
+            println!("wrote {}", target.display());
+            println!();
+            println!("  Target:    {exe}");
+            println!("  Arguments: {}", flags::arguments(preset));
+        }
+        Err(e) => {
+            eprintln!("cannot write {}: {e}", target.display());
+            std::process::exit(1);
+        }
+    }
+
+    println!();
+    for note in flags::notes(preset) {
+        println!("  • {note}");
+    }
+}
+
 // ---------------------------------------------------------------- main
 
 fn main() {
@@ -683,6 +821,17 @@ fn main() {
         Command::Gui => {
             std::process::exit(gui::run());
         }
+        Command::Trial {
+            settle_ms,
+            preset,
+            json,
+            force,
+        } => cmd_trial(&ctx, *preset, *settle_ms, *json, *force),
+        Command::Shortcut {
+            preset,
+            path,
+            desktop,
+        } => cmd_shortcut(&ctx, *preset, path.clone(), *desktop),
         Command::Audit => {
             if ctx.user_data.is_empty() || !std::path::Path::new(&ctx.user_data).exists() {
                 eprintln!("User Data not found. Pass --user-data.");

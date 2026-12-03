@@ -1,20 +1,26 @@
-//! Launch-flag presets for Yandex Browser.
+//! Launch presets for Yandex Browser.
 //!
-//! Every flag here is a real Chromium switch that survives in the 26.x line.
-//! The notes say what each one costs, because a flag that trades correctness
-//! for memory is not free.
+//! Everything below `diet` changes **topology, not behaviour**: which renderers
+//! exist, how big the on-disk caches may grow, how large one JS heap is allowed
+//! to get. No extension is disabled, no site stops working, no feature is
+//! switched off. `diet` is the single lossy preset and it says so out loud.
+//!
+//! The reason this is the real lever: private commit is decided by how many
+//! processes exist and how much each of them is allowed to allocate. Working
+//! set is not — Windows refills it the moment you look at a tab.
 
 /// How hard to squeeze. Each level is a superset of the previous one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
-    /// Startup and background savings only. Nothing user-visible changes.
+    /// Cache bounds and first-run noise only. Nothing user-visible changes.
     Minimal,
-    /// Adds renderer consolidation. Tabs of the same site share a process.
+    /// Adds one renderer per site instead of per tab.
     Balanced,
-    /// Caps renderers, low-end mode, disabled extras. The RAM diet.
-    Aggressive,
-    /// Aggressive plus a hard V8 heap ceiling and no back/forward cache.
-    /// This is the only preset that reduces private commit, not just resident.
+    /// Adds a hard cap on how many renderers may exist at once.
+    Compact,
+    /// Adds a ceiling on each renderer's JS heap.
+    Lean,
+    /// The lossy one: no back/forward cache, no prerender, small heap.
     Diet,
 }
 
@@ -23,8 +29,9 @@ impl Preset {
         match s.to_ascii_lowercase().as_str() {
             "minimal" | "min" | "1" => Some(Preset::Minimal),
             "balanced" | "bal" | "2" => Some(Preset::Balanced),
-            "aggressive" | "agg" | "max" | "3" => Some(Preset::Aggressive),
-            "diet" | "extreme" | "4" => Some(Preset::Diet),
+            "compact" | "3" => Some(Preset::Compact),
+            "lean" | "aggressive" | "max" | "4" => Some(Preset::Lean),
+            "diet" | "extreme" | "5" => Some(Preset::Diet),
             _ => None,
         }
     }
@@ -33,7 +40,8 @@ impl Preset {
         match self {
             Preset::Minimal => "minimal",
             Preset::Balanced => "balanced",
-            Preset::Aggressive => "aggressive",
+            Preset::Compact => "compact",
+            Preset::Lean => "lean",
             Preset::Diet => "diet",
         }
     }
@@ -42,57 +50,52 @@ impl Preset {
         match self {
             Preset::Minimal => 0,
             Preset::Balanced => 1,
-            Preset::Aggressive => 2,
-            Preset::Diet => 3,
+            Preset::Compact => 2,
+            Preset::Lean => 3,
+            Preset::Diet => 4,
         }
     }
 
-    pub fn flags(&self) -> Vec<&'static str> {
-        let mut out = vec![
-            // Kills the pre-warm of things nobody asked for.
-            "--disable-background-networking",
-            "--disable-component-update",
-            "--disable-domain-reliability",
-            "--disable-breakpad",
-            "--disable-hang-monitor",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--metrics-recording-only",
-            // Yandex routes speech through its own audio service; both cost a process.
-            "--disable-speech-api",
-            // Sync keeps a background service warm for nothing if unused.
-            "--disable-sync",
+    pub fn flags(&self) -> Vec<String> {
+        let mut out: Vec<String> = vec![
+            // Cache bounds. Chromium's defaults are 320 MB disk and 150 MB
+            // media; a smaller cache is a smaller in-memory index and less
+            // commit spent on metadata. Nothing stops working — entries are
+            // simply re-fetched after eviction.
+            "--disk-cache-size=268435456".into(),
+            "--media-cache-size=67108864".into(),
+            // First-run work that never needs to happen twice.
+            "--no-first-run".into(),
+            "--no-default-browser-check".into(),
         ];
 
         if *self >= Preset::Balanced {
-            out.push("--process-per-site");
-            out.push("--aggressive-cache-discard");
-            out.push("--disk-cache-size=268435456");
-            out.push("--media-cache-size=67108864");
-            out.push("--disable-client-side-phishing-detection");
-            out.push("--disable-prompt-on-repost");
-            out.push(
-                "--disable-features=Translate,MediaRouter,OptimizationHints,InterestFeedContentSuggestions,AutofillServerCommunication,CalculateNativeWinOcclusion,AudioServiceOutOfProcess,MediaSessionService,HardwareMediaKeyHandling,HeavyAdIntervention",
-            );
+            // One renderer per site instead of per tab. Tabs of the same site
+            // share an address space, which is the single largest structural
+            // saving available without closing anything.
+            out.push("--process-per-site".into());
         }
 
-        if *self >= Preset::Aggressive {
-            out.push("--renderer-process-limit=4");
-            out.push("--enable-low-end-device-mode");
+        if *self >= Preset::Compact {
+            // Ceiling on simultaneous renderers. Beyond the limit Chromium
+            // starts sharing processes instead of starting new ones.
+            out.push("--renderer-process-limit=4".into());
+        }
+
+        if *self >= Preset::Lean {
+            // Per-renderer V8 old-space ceiling. 512 MB leaves every ordinary
+            // site alone and stops one runaway tab from reserving gigabytes.
+            out.push("--js-flags=--max-old-space-size=512".into());
         }
 
         if *self >= Preset::Diet {
-            // V8 keeps a per-renderer heap that is never returned to the OS.
-            // Capping old-space is the one flag that lowers private commit.
-            out.push("--js-flags=--max-old-space-size=256");
-            out.push("--renderer-process-limit=3");
-            // The back/forward cache holds whole serialized pages in memory.
+            // The lossy tier. Documented in notes() because it costs things.
+            out.push("--js-flags=--max-old-space-size=256".into());
+            out.push("--renderer-process-limit=3".into());
+            out.push("--disable-back-forward-cache".into());
             out.push(
-                "--disable-features=BackForwardCache,Prerender2,SpeculationRulesPrefetch,Translate",
+                "--disable-features=BackForwardCache,Prerender2,SpeculationRulesPrefetch".into(),
             );
-            out.push("--disable-back-forward-cache");
-            // Blink's image decoding cache and raster budget.
-            out.push("--disable-accelerated-2d-canvas");
         }
 
         out
@@ -110,16 +113,22 @@ pub fn command_line(browser_exe: &str, preset: Preset) -> String {
     let mut line = format!("\"{browser_exe}\"");
     for flag in preset.flags() {
         line.push(' ');
-        line.push_str(flag);
+        line.push_str(&flag);
     }
     line
+}
+
+/// The flag list without the executable, which is what a shortcut stores in
+/// its Arguments field.
+pub fn arguments(preset: Preset) -> String {
+    preset.flags().join(" ")
 }
 
 /// The same thing as a `.cmd` launcher.
 pub fn launcher_script(browser_exe: &str, preset: Preset) -> String {
     let mut s = String::new();
     s.push_str("@echo off\r\n");
-    s.push_str("rem Generated by yandex-clean 0.2.0\r\n");
+    s.push_str("rem Generated by yandex-clean\r\n");
     s.push_str("rem Flags apply only on a cold start. If the browser is already\r\n");
     s.push_str("rem running, the new instance forwards the URL and exits.\r\n");
     s.push_str(&format!("set \"BROWSER={browser_exe}\"\r\n"));
@@ -130,30 +139,36 @@ pub fn launcher_script(browser_exe: &str, preset: Preset) -> String {
     s.push_str("start \"\" \"%BROWSER%\"");
     for flag in preset.flags() {
         s.push_str(" ^\r\n ");
-        s.push_str(flag);
+        s.push_str(&flag);
     }
     s.push_str("\r\n");
     s
 }
 
-/// Honest notes about what the preset costs.
+/// Honest notes about what the preset costs. Nothing below `diet` costs
+/// anything a user would notice; that is the point of the ladder.
 pub fn notes(preset: Preset) -> Vec<&'static str> {
     let mut out = vec![
-        "Flags only apply on a cold start. Verify with yandex://version — the Command Line row at the bottom shows what actually reached the process.",
+        "Flags only apply on a cold start. Check yandex://version — the Command Line row at the bottom shows what actually reached the process.",
+        "No extension is disabled and no site feature is switched off until the diet tier.",
     ];
     if preset >= Preset::Balanced {
         out.push(
-            "--process-per-site puts every tab of one site into a single renderer: less RAM, less crash isolation.",
+            "--process-per-site puts every tab of one site into one renderer: less memory, less crash isolation between those tabs.",
         );
     }
-    if preset >= Preset::Aggressive {
-        out.push("--enable-low-end-device-mode disables several effects and heuristics; some sites look plainer.");
-        out.push("--disable-component-update means browser updates are manual from now on.");
+    if preset >= Preset::Compact {
+        out.push(
+            "--renderer-process-limit=4 makes Chromium share processes once four renderers are up. The 5th tab of a different site joins an existing renderer.",
+        );
+    }
+    if preset >= Preset::Lean {
+        out.push(
+            "--js-flags=--max-old-space-size=512 is a per-renderer ceiling. Ordinary pages never reach it; a single runaway tab is stopped before it reserves gigabytes.",
+        );
     }
     if preset >= Preset::Diet {
-        out.push("--js-flags=--max-old-space-size=256 caps each renderer's JS heap at 256 MB. Heavy web apps (docs, maps, 3D) will slow down or fail instead of growing.");
-        out.push("--disable-back-forward-cache removes instant Back/Forward in exchange for not holding whole pages in memory.");
-        out.push("Diet is the only preset that touches private commit. Expect breakage on heavy sites, that is the trade.");
+        out.push("diet is the only lossy tier: no instant Back/Forward, no prerender, 256 MB heap. Heavy web apps will slow down instead of growing. Measured with: yc trial --preset diet");
     }
     out
 }

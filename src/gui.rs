@@ -56,6 +56,7 @@ const BTN_TRIM: usize = 1001;
 const BTN_PRUNE: usize = 1002;
 const BTN_TUNE: usize = 1003;
 const BTN_REFRESH: usize = 1004;
+const BTN_SHORTCUT: usize = 1005;
 const TIMER_ID: usize = 1;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -277,7 +278,9 @@ fn paint(hwnd: HWND) {
         // across the whole panel.
         let top = y + 62;
         draw_text(hdc, 24, top - 22, "RESIDENT HISTORY", MUTED, label);
-        let height = (client.bottom - top - 108).clamp(40, 120);
+        // The strip grows into whatever vertical space the panel has left, and
+        // stops short of the peak label, the two signals and the button row.
+        let height = (client.bottom - top - 176).clamp(56, 260);
         let slot = 9;
         let visible = ((w - 48) / slot).max(4) as usize;
         // A floor on the scale stops an idle browser from looking like a
@@ -292,6 +295,37 @@ fn paint(hwnd: HWND) {
             .copied()
             .collect();
         unsafe {
+            // The chart sits in its own tray: a filled panel plus three gridlines
+            // so a mostly-empty history reads as "no data yet", not as a bug.
+            let tray = CreateSolidBrush(PANEL);
+            FillRect(
+                hdc,
+                &RECT {
+                    left: 24,
+                    top,
+                    right: 24 + w - 48,
+                    bottom: top + height,
+                },
+                tray,
+            );
+            DeleteObject(tray);
+
+            let grid = CreateSolidBrush(rgb(33, 41, 51));
+            for step in 1..4 {
+                let line_y = top + height * step / 4;
+                FillRect(
+                    hdc,
+                    &RECT {
+                        left: 24,
+                        top: line_y,
+                        right: 24 + w - 48,
+                        bottom: line_y + 1,
+                    },
+                    grid,
+                );
+            }
+            DeleteObject(grid);
+
             let brush = CreateSolidBrush(ACCENT);
             let base = 24 + (w - 48);
             for (i, &value) in slice.iter().rev().enumerate() {
@@ -320,8 +354,9 @@ fn paint(hwnd: HWND) {
             small,
         );
 
-        // Signal strip: the two worst signals, above the buttons.
-        let mut sy = top + height + 26;
+        // Signal strip: the two worst signals, pinned above the button row so the
+        // bottom of the panel is not one wide band of empty background.
+        let mut sy = client.bottom - 112;
         let mut ordered = ui.signals.clone();
         ordered.sort_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal));
         for (name, value, score) in ordered.iter().take(2) {
@@ -382,6 +417,31 @@ fn act(hwnd: HWND, id: usize) {
                     "Tune: {} Preferences keys written, backup at Preferences.yc-backup",
                     changes.iter().filter(|c| c.applied).count()
                 )
+            }
+        }
+        BTN_SHORTCUT => {
+            let exe = detect::detect().exe_string();
+            let desktop = crate::shortcuts::desktop_dir();
+            match (desktop, exe.is_empty()) {
+                (Some(dir), false) => {
+                    let target = dir.join("Yandex Browser (compact)").with_extension("lnk");
+                    let workdir = std::path::Path::new(&exe)
+                        .parent()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default();
+                    let args = crate::flags::arguments(crate::flags::Preset::Compact);
+                    match crate::shortcuts::create(
+                        &target.display().to_string(),
+                        &exe,
+                        &args,
+                        &workdir,
+                        "Yandex Browser, compact preset - written by yandex-clean",
+                    ) {
+                        Ok(()) => format!("Shortcut written: {}", target.display()),
+                        Err(e) => format!("Shortcut failed: {e}"),
+                    }
+                }
+                _ => "Shortcut: no Desktop folder or browser not found".to_string(),
             }
         }
         _ => {
@@ -473,8 +533,8 @@ fn layout(hwnd: HWND) {
     unsafe { GetClientRect(hwnd, &mut client) };
     let btn_y = client.bottom - 60;
     let btn_h = 34;
-    let btn_w = ((client.right - 60) / 4).max(90);
-    for (i, id) in [BTN_TRIM, BTN_PRUNE, BTN_TUNE, BTN_REFRESH]
+    let btn_w = ((client.right - 60) / 5).max(90);
+    for (i, id) in [BTN_TRIM, BTN_PRUNE, BTN_TUNE, BTN_SHORTCUT, BTN_REFRESH]
         .iter()
         .enumerate()
     {
@@ -528,8 +588,8 @@ pub fn run() -> i32 {
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            780,
-            660,
+            980,
+            700,
             null_mut(),
             null_mut(),
             instance,
@@ -544,7 +604,8 @@ pub fn run() -> i32 {
         button(hwnd, BTN_TRIM, "Trim", 24, h - 60, 170, 34);
         button(hwnd, BTN_PRUNE, "Prune plan", 202, h - 60, 170, 34);
         button(hwnd, BTN_TUNE, "Tune", 380, h - 60, 170, 34);
-        button(hwnd, BTN_REFRESH, "Refresh", 558, h - 60, 170, 34);
+        button(hwnd, BTN_SHORTCUT, "Make shortcut", 558, h - 60, 170, 34);
+        button(hwnd, BTN_REFRESH, "Refresh", 736, h - 60, 170, 34);
         layout(hwnd);
 
         UI.with(|cell| cell.borrow_mut().sample());

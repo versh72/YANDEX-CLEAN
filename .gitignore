@@ -3,6 +3,9 @@
 **/*.rs.bk
 *.pdb
 
+# Scratch space for dev/smoke.ps1 — never committed
+/.workspace
+
 # Generated launchers — users make their own
 yandex-clean.cmd
 *.lnk

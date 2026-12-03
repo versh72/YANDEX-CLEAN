@@ -1,6 +1,6 @@
-﻿//! Process enumeration, working-set measurement and trimming.
+//! Process enumeration, working-set measurement and trimming.
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, MAX_PATH};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, MAX_PATH};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -225,4 +225,94 @@ pub fn trim_pids(pids: &[u32], dry_run: bool) -> TrimResult {
     }
 
     result
+}
+
+// ------------------------------------------------------- process topology
+
+/// Every process that descends from `root`, including `root` itself.
+///
+/// Chromium's process tree is a tree only in name — the browser process is the
+/// parent of the GPU and utility processes, and renderers hang off the browser
+/// process too. Walking children-to-the-bottom is enough to collect one
+/// browser instance's worth of processes without reading command lines.
+pub fn descendants(root: u32) -> Vec<u32> {
+    let snapshot = snapshot_processes();
+    let mut out = vec![root];
+    let mut index = 0;
+    while index < out.len() {
+        let parent = out[index];
+        for (pid, ppid, _) in &snapshot {
+            if *ppid == parent && !out.contains(pid) {
+                out.push(*pid);
+            }
+        }
+        index += 1;
+    }
+    out
+}
+
+/// Sum of private commit and working set over an explicit pid set.
+pub fn measure_pids(pids: &[u32]) -> (f64, f64, usize) {
+    let mut commit = 0.0;
+    let mut resident = 0.0;
+    let mut alive = 0;
+    for &pid in pids {
+        if let Some((ws, private)) = memory_of(pid) {
+            commit += private;
+            resident += ws;
+            alive += 1;
+        }
+    }
+    (commit, resident, alive)
+}
+
+/// Terminates every pid in the set. Used to tear down a trial instance that was
+/// started with its own throwaway profile.
+pub fn kill_pids(pids: &[u32]) {
+    use windows_sys::Win32::System::Threading::PROCESS_TERMINATE;
+    for &pid in pids {
+        let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+        if handle == 0 as HANDLE {
+            continue;
+        }
+        unsafe {
+            windows_sys::Win32::System::Threading::TerminateProcess(handle, 1);
+            CloseHandle(handle);
+        }
+    }
+}
+
+/// Asks the windows owned by the given pids to close, so a trial instance writes
+/// its profile out cleanly instead of being killed.
+///
+/// Scoped to an explicit pid set on purpose: an earlier version matched every
+/// `browser.exe` on the machine and closed the user's own browser along with the
+/// throwaway one. Return value is how many windows were asked.
+pub fn close_windows(pids: &[u32]) -> usize {
+    use windows_sys::Win32::Foundation::{BOOL, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
+    };
+
+    struct Ctx<'a> {
+        pids: &'a [u32],
+        sent: usize,
+    }
+
+    unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam as *mut Ctx);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if ctx.pids.contains(&pid) && IsWindowVisible(hwnd) != 0 {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            ctx.sent += 1;
+        }
+        1
+    }
+
+    let mut ctx = Ctx { pids, sent: 0 };
+    unsafe {
+        EnumWindows(Some(visit), &mut ctx as *mut Ctx as LPARAM);
+    }
+    ctx.sent
 }

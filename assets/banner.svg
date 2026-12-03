@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-label="Yandex Clean">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-label="Yandex Clean — measured commit reduction from launch flags">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#0a0e14"/>
@@ -9,45 +9,64 @@
       <stop offset="0%" stop-color="#ff4d3d"/>
       <stop offset="100%" stop-color="#ffb02e"/>
     </linearGradient>
-    <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">
+    <linearGradient id="bad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#c8392b"/>
+      <stop offset="100%" stop-color="#ff6a58"/>
+    </linearGradient>
+    <linearGradient id="good" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0%" stop-color="#2f6b4f"/>
       <stop offset="100%" stop-color="#4bd08a"/>
     </linearGradient>
     <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
       <path d="M40 0H0v40" fill="none" stroke="#1b2432" stroke-width="1"/>
     </pattern>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="9" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
   </defs>
 
-  <rect width="1200" height="320" fill="url(#bg)"/>
-  <rect width="1200" height="320" fill="url(#grid)" opacity="0.55"/>
+  <rect width="1200" height="340" fill="url(#bg)"/>
+  <rect width="1200" height="340" fill="url(#grid)" opacity="0.5"/>
   <rect x="0" y="0" width="1200" height="3" fill="url(#accent)"/>
+  <circle cx="1120" cy="30" r="260" fill="#ff4d3d" opacity="0.05"/>
 
   <g font-family="Consolas, 'Cascadia Mono', monospace">
-    <text x="72" y="96" fill="#8fa3bf" font-size="15" letter-spacing="5">WINDOWS · RUST · ZERO DEPENDENCIES</text>
+    <text x="72" y="82" fill="#8fa3bf" font-size="14" letter-spacing="5">WINDOWS · RUST · ONE DEPENDENCY · 425 KB</text>
 
-    <text x="68" y="176" fill="#e8eef7" font-size="66" font-weight="bold" letter-spacing="-1">yandex</text>
-    <text x="330" y="176" fill="url(#accent)" font-size="66" font-weight="bold" letter-spacing="-1">clean</text>
+    <text x="68" y="156" fill="#e8eef7" font-size="62" font-weight="bold" letter-spacing="-1">yandex</text>
+    <text x="322" y="156" fill="url(#accent)" font-size="62" font-weight="bold" letter-spacing="-1">clean</text>
 
-    <text x="72" y="214" fill="#7f93ac" font-size="19">Make Yandex Browser stop eating RAM — without leaving Yandex Browser.</text>
+    <text x="72" y="190" fill="#7f93ac" font-size="17">Fewer processes. Measured, not promised.</text>
 
-    <g transform="translate(72, 254)">
-      <text x="0" y="14" fill="#5f7288" font-size="14">before</text>
-      <rect x="72" y="2" width="420" height="16" rx="3" fill="#ff4d3d" opacity="0.85"/>
-      <text x="504" y="14" fill="#ff9d92" font-size="14">2.70 GB / 25 processes</text>
+    <!-- measured arms -->
+    <g transform="translate(72, 226)">
+      <text x="0" y="13" fill="#5f7288" font-size="13" letter-spacing="1">STOCK</text>
+      <rect x="86" y="0" width="380" height="18" rx="3" fill="url(#bad)" opacity="0.9"/>
+      <text x="482" y="13" fill="#ff9d92" font-size="13">24 processes · 1.81 GB commit</text>
     </g>
 
-    <g transform="translate(72, 286)">
-      <text x="0" y="14" fill="#5f7288" font-size="14">after</text>
-      <rect x="72" y="2" width="14" height="16" rx="3" fill="url(#bar)"/>
-      <text x="98" y="14" fill="#7ee2a8" font-size="14">90 MB / 25 processes</text>
+    <g transform="translate(72, 262)">
+      <text x="0" y="13" fill="#5f7288" font-size="13" letter-spacing="1">COMPACT</text>
+      <rect x="86" y="0" width="338" height="18" rx="3" fill="url(#good)" filter="url(#glow)"/>
+      <text x="440" y="13" fill="#7ee2a8" font-size="13">15 processes · 1.61 GB commit</text>
+      <text x="700" y="13" fill="#ffb02e" font-size="13">−210 MB · −9 processes</text>
     </g>
 
-    <g transform="translate(880, 60)">
-      <rect x="0" y="0" width="250" height="112" rx="10" fill="#0d141d" stroke="#22303f"/>
-      <text x="20" y="30" fill="#5f7288" font-size="12" letter-spacing="2">COMMANDS</text>
-      <text x="20" y="54" fill="#ffb02e" font-size="15">yc report</text>
-      <text x="20" y="76" fill="#ffb02e" font-size="15">yc trim --once</text>
-      <text x="20" y="98" fill="#ffb02e" font-size="15">yc flags --out ...</text>
+    <text x="72" y="314" fill="#536477" font-size="12" letter-spacing="2">SAME 12 TABS · SAME 20 SECONDS · SAME MACHINE · NOTHING DISABLED</text>
+
+    <!-- command card -->
+    <g transform="translate(830, 96)">
+      <rect x="0" y="0" width="300" height="160" rx="12" fill="#0d141d" stroke="#22303f"/>
+      <text x="22" y="32" fill="#5f7288" font-size="11" letter-spacing="2">THREE COMMANDS</text>
+      <text x="22" y="64" fill="#ffb02e" font-size="15">yc trial</text>
+      <text x="22" y="88" fill="#ffb02e" font-size="15">yc shortcut --desktop</text>
+      <text x="22" y="112" fill="#ffb02e" font-size="15">yc health</text>
+      <line x1="22" y1="128" x2="278" y2="128" stroke="#1e2a38"/>
+      <text x="22" y="148" fill="#6d8299" font-size="12">measure · apply · monitor</text>
     </g>
   </g>
 </svg>
