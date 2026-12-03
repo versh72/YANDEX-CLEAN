@@ -2,6 +2,8 @@
 //! a tool whose whole job is to make things smaller.
 
 use crate::flags::Preset;
+use crate::prune::Level;
+use crate::tune::Mode;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -19,11 +21,36 @@ pub enum Command {
         min_free_mb: u64,
         dry_run: bool,
         quiet: bool,
+        idle_only: bool,
+        cpu_threshold: f64,
+        window_ms: u64,
     },
     Flags {
         preset: Preset,
         out: Option<String>,
     },
+    Health {
+        json: bool,
+    },
+    Bench {
+        settle_ms: u64,
+        json: bool,
+    },
+    Prune {
+        level: Level,
+        apply: bool,
+        backup: bool,
+        json: bool,
+    },
+    Tune {
+        mode: Mode,
+        dry_run: bool,
+        revert: bool,
+    },
+    Watch {
+        interval_ms: u64,
+    },
+    Gui,
     Audit,
     Doctor,
     Help,
@@ -32,30 +59,20 @@ pub enum Command {
 #[derive(Debug, Clone)]
 pub struct Cli {
     pub command: Command,
-    pub browser_exe: String,
-}
-
-pub fn default_browser_exe() -> String {
-    let candidates = [
-        r"C:\Program Files\Yandex\YandexBrowser\Application\browser.exe",
-        r"C:\Program Files (x86)\Yandex\YandexBrowser\Application\browser.exe",
-    ];
-    for c in candidates {
-        if std::path::Path::new(c).exists() {
-            return c.to_string();
-        }
-    }
-    candidates[0].to_string()
-}
-
-pub fn default_user_data() -> String {
-    let base = std::env::var("LOCALAPPDATA").unwrap_or_default();
-    format!(r"{base}\Yandex\YandexBrowser\User Data")
+    pub exe: String,
+    pub user_data: String,
+    pub profile: String,
 }
 
 fn parse_u64(flag: &str, v: Option<String>) -> Result<u64, String> {
     let v = v.ok_or_else(|| format!("{flag} needs a number"))?;
     v.parse::<u64>()
+        .map_err(|_| format!("{flag}: '{v}' is not a number"))
+}
+
+fn parse_f64(flag: &str, v: Option<String>) -> Result<f64, String> {
+    let v = v.ok_or_else(|| format!("{flag} needs a number"))?;
+    v.parse::<f64>()
         .map_err(|_| format!("{flag}: '{v}' is not a number"))
 }
 
@@ -81,25 +98,50 @@ impl Args {
 }
 
 pub fn parse(args: Vec<String>) -> Result<Cli, String> {
-    let mut it = args.into_iter();
-    let _argv0 = it.next();
-    let mut rest: Vec<String> = it.collect();
+    let mut rest: Vec<String> = args.into_iter().skip(1).collect();
 
     if rest.is_empty() {
         return Ok(Cli {
             command: Command::Help,
-            browser_exe: default_browser_exe(),
+            exe: String::new(),
+            user_data: String::new(),
+            profile: "Default".into(),
         });
     }
 
-    // Global override, allowed anywhere: --exe <path>
-    let mut browser_exe = default_browser_exe();
-    if let Some(pos) = rest.iter().position(|a| a == "--exe") {
-        if pos + 1 >= rest.len() {
-            return Err("--exe needs a path".into());
+    // Global overrides, allowed anywhere before the subcommand.
+    let mut exe = String::new();
+    let mut user_data = String::new();
+    let mut profile = "Default".to_string();
+
+    let mut index = 0;
+    while index < rest.len() {
+        match rest[index].as_str() {
+            "--exe" | "--user-data" | "--profile" => {
+                let flag = rest[index].clone();
+                if index + 1 >= rest.len() {
+                    return Err(format!("{flag} needs a value"));
+                }
+                let value = rest.remove(index + 1);
+                let flag = rest.remove(index);
+                match flag.as_str() {
+                    "--exe" => exe = value,
+                    "--user-data" => user_data = value,
+                    "--profile" => profile = value,
+                    _ => unreachable!(),
+                }
+            }
+            _ => index += 1,
         }
-        browser_exe = rest.remove(pos + 1);
-        rest.remove(pos);
+    }
+
+    if rest.is_empty() {
+        return Ok(Cli {
+            command: Command::Help,
+            exe,
+            user_data,
+            profile,
+        });
     }
 
     let sub = rest.remove(0);
@@ -120,47 +162,49 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
             }
         }
         "trim" | "t" => {
-            let mut cmd = Command::Trim {
-                target: "browser.exe".into(),
-                once: false,
-                interval: 60,
-                pressure: 85,
-                min_free_mb: 2048,
-                dry_run: false,
-                quiet: false,
-            };
+            let mut target = "browser.exe".to_string();
+            let mut once = false;
+            let mut interval = 60;
+            let mut pressure = 85;
+            let mut min_free_mb = 2048;
+            let mut dry_run = false;
+            let mut quiet = false;
+            let mut idle_only = false;
+            let mut cpu_threshold = 2.0;
+            let mut window_ms = 800;
+
             while let Some(a) = flags.next() {
-                if let Command::Trim {
-                    once,
-                    interval,
-                    pressure,
-                    min_free_mb,
-                    dry_run,
-                    quiet,
-                    target,
-                } = &mut cmd
-                {
-                    match a.as_str() {
-                        "--once" => *once = true,
-                        "--dry-run" => *dry_run = true,
-                        "--quiet" => *quiet = true,
-                        "--interval" => {
-                            *interval = parse_u64("--interval", flags.next())?.max(5);
-                        }
-                        "--pressure" => {
-                            *pressure = parse_u64("--pressure", flags.next())?.clamp(1, 99) as u32;
-                        }
-                        "--min-free-mb" => {
-                            *min_free_mb = parse_u64("--min-free-mb", flags.next())?;
-                        }
-                        "--target" => {
-                            *target = flags.next().ok_or("--target needs an exe name")?;
-                        }
-                        other => return Err(format!("trim: unknown option '{other}'")),
+                match a.as_str() {
+                    "--once" => once = true,
+                    "--dry-run" => dry_run = true,
+                    "--quiet" => quiet = true,
+                    "--idle" => idle_only = true,
+                    "--interval" => interval = parse_u64("--interval", flags.next())?.max(5),
+                    "--pressure" => {
+                        pressure = parse_u64("--pressure", flags.next())?.clamp(1, 99) as u32
                     }
+                    "--min-free-mb" => min_free_mb = parse_u64("--min-free-mb", flags.next())?,
+                    "--target" => {
+                        target = flags.next().ok_or("--target needs an exe name")?;
+                    }
+                    "--cpu" => cpu_threshold = parse_f64("--cpu", flags.next())?,
+                    "--window-ms" => window_ms = parse_u64("--window-ms", flags.next())?.max(100),
+                    other => return Err(format!("trim: unknown option '{other}'")),
                 }
             }
-            cmd
+
+            Command::Trim {
+                target,
+                once,
+                interval,
+                pressure,
+                min_free_mb,
+                dry_run,
+                quiet,
+                idle_only,
+                cpu_threshold,
+                window_ms,
+            }
         }
         "flags" | "f" => {
             let mut preset = Preset::Aggressive;
@@ -170,7 +214,9 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
                     "--preset" => {
                         let v = flags.next().ok_or("--preset needs a value")?;
                         preset = Preset::parse(&v).ok_or_else(|| {
-                            format!("'{v}' is not a preset (minimal / balanced / aggressive)")
+                            format!(
+                                "'{v}' is not a preset (minimal / balanced / aggressive / diet)"
+                            )
                         })?;
                     }
                     "--out" => out = Some(flags.next().ok_or("--out needs a path")?),
@@ -179,7 +225,96 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
             }
             Command::Flags { preset, out }
         }
+        "health" | "h" => {
+            let mut json = false;
+            while let Some(a) = flags.next() {
+                match a.as_str() {
+                    "--json" => json = true,
+                    other => return Err(format!("health: unknown option '{other}'")),
+                }
+            }
+            Command::Health { json }
+        }
+        "bench" | "b" => {
+            let mut settle_ms = 3000;
+            let mut json = false;
+            while let Some(a) = flags.next() {
+                match a.as_str() {
+                    "--settle-ms" => settle_ms = parse_u64("--settle-ms", flags.next())?.max(200),
+                    "--json" => json = true,
+                    other => return Err(format!("bench: unknown option '{other}'")),
+                }
+            }
+            Command::Bench { settle_ms, json }
+        }
+        "prune" | "p" => {
+            let mut level = Level::Cache;
+            let mut apply = false;
+            let mut backup = false;
+            let mut json = false;
+            while let Some(a) = flags.next() {
+                match a.as_str() {
+                    "--apply" => apply = true,
+                    "--backup" => backup = true,
+                    "--json" => json = true,
+                    "--level" => {
+                        let v = flags.next().ok_or("--level needs a value")?;
+                        level = Level::parse(&v)
+                            .ok_or_else(|| format!("'{v}' is not a level (cache / full)"))?;
+                    }
+                    other => return Err(format!("prune: unknown option '{other}'")),
+                }
+            }
+            Command::Prune {
+                level,
+                apply,
+                backup,
+                json,
+            }
+        }
+        "tune" | "u" => {
+            let mut mode = Mode::Balanced;
+            let mut dry_run = false;
+            let mut revert = false;
+            while let Some(a) = flags.next() {
+                match a.as_str() {
+                    "--dry-run" => dry_run = true,
+                    "--revert" => revert = true,
+                    "--mode" => {
+                        let v = flags.next().ok_or("--mode needs a value")?;
+                        mode = match v.to_ascii_lowercase().as_str() {
+                            "balanced" | "safe" => Mode::Balanced,
+                            "aggressive" | "max" => Mode::Aggressive,
+                            other => {
+                                return Err(format!(
+                                    "'{other}' is not a mode (balanced / aggressive)"
+                                ))
+                            }
+                        };
+                    }
+                    other => return Err(format!("tune: unknown option '{other}'")),
+                }
+            }
+            Command::Tune {
+                mode,
+                dry_run,
+                revert,
+            }
+        }
+        "watch" | "w" => {
+            let mut interval_ms = 1000;
+            while let Some(a) = flags.next() {
+                match a.as_str() {
+                    "--interval-ms" => {
+                        interval_ms = parse_u64("--interval-ms", flags.next())?.max(200)
+                    }
+                    other => return Err(format!("watch: unknown option '{other}'")),
+                }
+            }
+            Command::Watch { interval_ms }
+        }
         "audit" | "a" => Command::Audit,
+        "gui" | "g" => Command::Gui,
         "doctor" | "d" => Command::Doctor,
         "help" | "-h" | "--help" => Command::Help,
         "version" | "-V" | "--version" => {
@@ -191,41 +326,66 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
 
     Ok(Cli {
         command,
-        browser_exe,
+        exe,
+        user_data,
+        profile,
     })
 }
 
 pub fn usage() -> String {
     format!(
         "\
-yc {VERSION} - make Yandex Browser stop eating RAM
+yc {VERSION} — maintenance and RAM tooling for Yandex Browser
 
 USAGE
-    yc <command> [options] [--exe <path to browser.exe>]
+    yc <command> [options] [--exe <path>] [--user-data <path>] [--profile <name>]
 
-COMMANDS
-    report              What the browser is using right now, process by process
-    trim [options]      Drop working sets under memory pressure
-      --once            one pass, then exit
-      --interval <sec>  loop period, default 60, minimum 5
-      --pressure <pct>  trim when RAM load is at or above this, default 85
-      --min-free-mb <m> trim when free physical RAM is below this, default 2048
-      --target <name>   process to trim, default browser.exe
-      --dry-run         count only, change nothing
-      --quiet           no per-pass output
-    flags [options]     Print the launch command line
-      --preset <p>      minimal | balanced | aggressive (default)
-      --out <file>      write a .cmd launcher instead of printing
-    audit               Where the profile bytes and extensions went
-    doctor              Install path, version, profile, service state
-    help                This text
+DIAGNOSE
+    health [--json]        Browser Health Score 0-100 with the fix for each signal
+    report [--json]        Per-process resident and private bytes
+    audit                  Profile directory sizes and installed extensions
+    doctor                 Install/version/profile detection, updater service, RAM
+
+FIX
+    trim [options]         Drop working sets under memory pressure
+      --once               one pass, then exit
+      --idle               only processes that used no CPU in the window
+      --cpu <pct>          idle threshold, default 2.0
+      --window-ms <ms>     sampling window for --idle, default 800
+      --interval <sec>     loop period, default 60
+      --pressure <pct>     act when RAM load is at or above this, default 85
+      --min-free-mb <mb>   act when free RAM is below this, default 2048
+      --target <name>      process to trim, default browser.exe
+      --dry-run            count only
+      --quiet              no per-pass output
+
+    prune [options]        Delete caches. Refuses to run while the browser is open
+      --apply              actually delete (dry run otherwise)
+      --level <l>          cache (default) | full (also Service Worker caches)
+      --backup             move to %TEMP% instead of deleting
+
+    tune [options]         Patch Preferences: Memory Saver, prediction, autofill
+      --mode <m>           balanced (default) | aggressive
+      --dry-run            show the diff, write nothing
+      --revert             restore the .yc-backup copy
+
+    flags [options]        Print the launch command line
+      --preset <p>         minimal | balanced | aggressive | diet
+      --out <file>         write a .cmd launcher
+
+WATCH
+    watch [--interval-ms <ms>]   Live monitor, Ctrl+C to stop
+    bench [--settle-ms <ms>]     Before/after table that also shows what came back
+    gui                          Window with the health score, live memory and buttons
 
 EXAMPLES
-    yc report
-    yc trim --once --dry-run
-    yc trim --interval 30 --pressure 80 --min-free-mb 3072
-    yc flags --preset balanced --out yandex-clean.cmd
-    yc audit
+    yc health
+    yc prune                       # shows what it would delete
+    yc prune --apply --level full
+    yc tune --dry-run
+    yc trim --once --idle
+    yc bench
+    yc flags --preset diet --out yandex-clean.cmd
 "
     )
 }

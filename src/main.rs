@@ -1,17 +1,53 @@
-//! `yc` — make Yandex Browser stop eating RAM.
+//! `yc` — maintenance and RAM tooling for Yandex Browser.
 //!
-//! Four commands, no dependencies beyond `windows-sys`, one binary.
+//! One binary, no dependencies beyond `windows-sys`, built to be read as much as
+//! run. Every number it prints is measured on the machine it runs on.
 
+mod bench;
 mod cli;
+mod console;
+mod detect;
 mod flags;
+mod gui;
+mod health;
+mod json;
 mod mem;
 mod proc;
 mod profile;
+mod prune;
 mod report;
+mod smart;
+mod tune;
+mod watch;
 
 use std::time::Duration;
 
 use cli::{Command, VERSION};
+use console::{Out, Paint};
+
+struct Ctx {
+    exe: String,
+    user_data: String,
+    profile: String,
+    out: Out,
+}
+
+fn resolve(cli_exe: &str, cli_user_data: &str) -> (String, String, Option<String>) {
+    let install = detect::detect();
+    let exe = if !cli_exe.is_empty() {
+        cli_exe.to_string()
+    } else {
+        install.exe_string()
+    };
+    let user_data = if !cli_user_data.is_empty() {
+        cli_user_data.to_string()
+    } else {
+        install.user_data_string()
+    };
+    (exe, user_data, install.version)
+}
+
+// ---------------------------------------------------------------- diagnose
 
 fn cmd_report(target: &str, json: bool) {
     let mem_info = mem::read();
@@ -22,8 +58,8 @@ fn cmd_report(target: &str, json: bool) {
         let commit: f64 = procs.iter().map(|p| p.private_mb).sum();
         println!("{{");
         println!("  \"process_count\": {},", procs.len());
-        println!("  \"resident_mb\": {:.1},", total);
-        println!("  \"private_mb\": {:.1},", commit);
+        println!("  \"resident_mb\": {total:.1},");
+        println!("  \"private_mb\": {commit:.1},");
         if let Some(m) = &mem_info {
             println!("  \"system_load_pct\": {},", m.load_pct);
             println!("  \"system_free_mb\": {},", m.avail_mb);
@@ -32,8 +68,8 @@ fn cmd_report(target: &str, json: bool) {
         for (i, p) in procs.iter().enumerate() {
             let comma = if i + 1 == procs.len() { "" } else { "," };
             println!(
-                "    {{ \"pid\": {}, \"ppid\": {}, \"name\": \"{}\", \"resident_mb\": {:.1}, \"private_mb\": {:.1} }}{comma}",
-                p.pid, p.ppid, p.name, p.working_set_mb, p.private_mb
+                "    {{ \"pid\": {}, \"ppid\": {}, \"resident_mb\": {:.1}, \"private_mb\": {:.1} }}{comma}",
+                p.pid, p.ppid, p.working_set_mb, p.private_mb
             );
         }
         println!("  ]");
@@ -49,145 +85,165 @@ fn cmd_report(target: &str, json: bool) {
     report::process_table(&procs, target);
 
     if procs.is_empty() {
-        println!("\n  Nothing to measure. Start the browser with: yc flags --out yandex-clean.cmd");
+        println!("\n  Nothing to measure. Start the browser from: yc flags --out yandex-clean.cmd");
         return;
     }
 
     let total: f64 = procs.iter().map(|p| p.working_set_mb).sum();
-    let free_mb = mem_info.map(|m| m.avail_mb).unwrap_or(0) as f64;
+    let commit: f64 = procs.iter().map(|p| p.private_mb).sum();
+    let free_mb = mem_info.map(|m| m.avail_mb).unwrap_or(0);
 
     report::header("Verdict");
     println!(
-        "  The browser holds {} resident across {} processes. That is {} of your free RAM.",
+        "  {} resident, {} committed, across {} processes.",
         report::mb(total),
-        procs.len(),
-        if free_mb > 0.0 {
-            format!("{:.0}%", (total / free_mb) * 100.0)
-        } else {
-            "an unknown share".to_string()
-        }
+        report::mb(commit),
+        procs.len()
     );
-    if procs.len() > 12 {
-        println!(
-            "  Process count is the problem, not one greedy process: closing tabs beats any flag."
-        );
-    }
-    println!("  Next: yc trim --once   |   yc flags --out yandex-clean.cmd   |   yc audit");
+    println!("  Resident is volatile: Windows hands pages back the moment you click a tab.");
+    println!(
+        "  Commit is the number that does not lie. It only moves when processes or work go away."
+    );
+    println!("  Next: yc health   |   yc bench   |   yc prune");
+    let _ = free_mb;
 }
 
-fn cmd_trim(
-    target: &str,
-    once: bool,
-    interval: u64,
-    pressure: u32,
-    min_free_mb: u64,
-    dry_run: bool,
-    quiet: bool,
-) {
-    let prefix = if dry_run { "[dry] " } else { "" };
+fn cmd_health(ctx: &Ctx, json: bool) {
+    let procs = proc::find("browser.exe");
+    let mem_info = mem::read();
+    let profile_info = if ctx.user_data.is_empty() {
+        None
+    } else {
+        let path = std::path::Path::new(&ctx.user_data);
+        if path.exists() {
+            Some(profile::inspect(path))
+        } else {
+            None
+        }
+    };
 
-    loop {
-        let Some(m) = mem::read() else {
-            eprintln!("GlobalMemoryStatusEx failed");
-            std::process::exit(1);
-        };
+    let report_card = health::evaluate(&procs, mem_info.as_ref(), profile_info.as_ref());
 
-        let pressured = m.load_pct >= pressure || m.avail_mb < min_free_mb;
-
-        if pressured || once {
-            let r = proc::trim(target, dry_run);
-            if !quiet {
-                println!(
-                    "{prefix}{}  RAM {}%  free {}  →  trimmed {}/{}  released ~{}",
-                    if pressured { "pressure" } else { "forced  " },
-                    m.load_pct,
-                    report::bytes(m.avail_mb * 1024 * 1024),
-                    r.trimmed,
-                    r.seen,
-                    report::mb(r.released_mb)
-                );
-            }
-        } else if !quiet {
+    if json {
+        println!("{{");
+        println!("  \"score\": {:.1},", report_card.score);
+        println!("  \"grade\": \"{}\",", report_card.grade);
+        println!("  \"signals\": [");
+        for (i, s) in report_card.signals.iter().enumerate() {
+            let comma = if i + 1 == report_card.signals.len() {
+                ""
+            } else {
+                ","
+            };
             println!(
-                "{prefix}idle      RAM {}%  free {}  below threshold ({pressure}% / {min_free_mb} MB)",
-                m.load_pct,
-                report::bytes(m.avail_mb * 1024 * 1024)
+                "    {{ \"name\": \"{}\", \"value\": \"{}\", \"score\": {:.1}, \"weight\": {:.2} }}{comma}",
+                s.name, s.value, s.score, s.weight
             );
         }
-
-        if once {
-            return;
-        }
-        std::thread::sleep(Duration::from_secs(interval));
+        println!("  ]");
+        println!("}}");
+        return;
     }
-}
 
-fn cmd_flags(browser_exe: &str, preset: flags::Preset, out: Option<String>) {
-    match out {
-        Some(path) => {
-            let body = flags::launcher_script(browser_exe, preset);
-            match std::fs::write(&path, body) {
-                Ok(()) => println!("wrote {path}  (preset: {})", preset.name()),
-                Err(e) => {
-                    eprintln!("cannot write {path}: {e}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        None => {
-            println!("preset: {}\n", preset.name());
-            println!("{}", flags::command_line(browser_exe, preset));
-        }
-    }
+    report::header(&format!("Browser Health — yc {VERSION}"));
+
+    let grade_colour = if report_card.score >= 80.0 {
+        Paint::Green
+    } else if report_card.score >= 65.0 {
+        Paint::Yellow
+    } else {
+        Paint::Red
+    };
+
+    println!(
+        "  {}  {} {}",
+        ctx.out
+            .paint(Paint::Bold, &report::bar(report_card.score, 100.0, 24)),
+        ctx.out
+            .paint(grade_colour, &format!("{:>5.1}", report_card.score)),
+        ctx.out.paint(grade_colour, report_card.grade),
+    );
     println!();
-    for note in flags::notes(preset) {
-        println!("  • {note}");
+
+    for s in &report_card.signals {
+        let colour = if s.score >= 80.0 {
+            Paint::Green
+        } else if s.score >= 50.0 {
+            Paint::Yellow
+        } else {
+            Paint::Red
+        };
+        println!(
+            "  {}  {:<18} {:<28} weight {:.0}%",
+            ctx.out.paint(colour, &report::bar(s.score, 100.0, 12)),
+            s.name,
+            s.value,
+            s.weight * 100.0
+        );
+    }
+
+    let worst = report_card.worst();
+    if !worst.is_empty() {
+        report::header("What to fix first");
+        for s in worst.iter().take(4) {
+            println!("  {}  {}", ctx.out.paint(Paint::Yellow, "→"), s.fix);
+        }
+    } else {
+        println!();
+        println!("  Nothing is dragging the score down. Keep the process count low.");
     }
 }
 
-fn cmd_audit() {
-    let root = cli::default_user_data();
-    if !std::path::Path::new(&root).exists() {
-        eprintln!("User Data not found at {root}");
-        std::process::exit(1);
-    }
-    report::header("Profile audit");
-    let info = profile::inspect(std::path::Path::new(&root));
-    report::audit_report(&info);
-}
-
-fn cmd_doctor(browser_exe: &str) {
+fn cmd_doctor(ctx: &Ctx, version: &Option<String>) {
     report::header(&format!("yc {VERSION} — doctor"));
 
-    let exe = std::path::Path::new(browser_exe);
-    if exe.exists() {
-        let meta = std::fs::metadata(exe).ok();
-        let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    if !ctx.exe.is_empty() && std::path::Path::new(&ctx.exe).exists() {
+        let size = std::fs::metadata(&ctx.exe).map(|m| m.len()).unwrap_or(0);
         println!(
-            "  browser.exe   OK   {} ({})",
-            browser_exe,
+            "  browser.exe   OK        {} ({})",
+            ctx.exe,
             report::bytes(size)
         );
     } else {
-        println!("  browser.exe   MISSING   {browser_exe}");
-        println!("                pass --exe <path> if it lives elsewhere");
+        println!("  browser.exe   MISSING   autodetection failed, pass --exe");
     }
 
-    let root = cli::default_user_data();
-    if std::path::Path::new(&root).exists() {
-        println!("  User Data     OK   {root}");
+    match version {
+        Some(v) => println!("  version       {v}"),
+        None => println!("  version       unknown (no versioned Application subdirectory)"),
+    }
+
+    if !ctx.user_data.is_empty() && std::path::Path::new(&ctx.user_data).exists() {
+        println!("  User Data     OK        {}", ctx.user_data);
+        let profiles = if std::path::Path::new(&ctx.user_data)
+            .join(&ctx.profile)
+            .join("Preferences")
+            .exists()
+        {
+            "profile present"
+        } else {
+            "profile missing"
+        };
+        println!("  profile       {} ({profiles})", ctx.profile);
     } else {
-        println!("  User Data     MISSING   {root}");
+        println!("  User Data     MISSING   pass --user-data");
     }
 
     println!(
         "  running       {}",
         if proc::is_running("browser.exe") {
-            "yes — flags from a new launch will be ignored until it exits"
+            "yes — command-line flags need a cold start to apply"
         } else {
             "no — a cold start will apply the flags"
         }
     );
+
+    let backup = std::path::Path::new(&ctx.user_data)
+        .join(&ctx.profile)
+        .join("Preferences.yc-backup");
+    if backup.exists() {
+        println!("  tune backup   present, revert with: yc tune --revert");
+    }
 
     if let Some(m) = mem::read() {
         println!();
@@ -200,22 +256,390 @@ fn cmd_doctor(browser_exe: &str) {
     {
         let text = String::from_utf8_lossy(&out.stdout);
         let state = if text.contains("RUNNING") {
-            "RUNNING (updater)"
+            "RUNNING (auto-updater)"
         } else {
             "stopped"
         };
         println!("  updater svc   {state}");
-        println!("                Set-Service YandexBrowserService -StartupType Manual   to stop it at boot");
+    }
+}
+
+// ---------------------------------------------------------------- fix
+
+fn cmd_trim(ctx: &Ctx, cfg: &Command) {
+    let Command::Trim {
+        target,
+        once,
+        interval,
+        pressure,
+        min_free_mb,
+        dry_run,
+        quiet,
+        idle_only,
+        cpu_threshold,
+        window_ms,
+    } = cfg
+    else {
+        return;
+    };
+
+    let prefix = if *dry_run { "[dry] " } else { "" };
+    let _ = ctx;
+
+    loop {
+        let Some(m) = mem::read() else {
+            eprintln!("GlobalMemoryStatusEx failed");
+            std::process::exit(1);
+        };
+
+        let pressured = m.load_pct >= *pressure || m.avail_mb < *min_free_mb;
+
+        if pressured || *once {
+            if *idle_only {
+                let loads = smart::measure(target, Duration::from_millis(*window_ms));
+                let idle: Vec<u32> = loads
+                    .iter()
+                    .filter(|p| p.is_idle(*cpu_threshold, 8.0))
+                    .map(|p| p.pid)
+                    .collect();
+                let busy = loads.len() - idle.len();
+                let r = proc::trim_pids(&idle, *dry_run);
+                if !quiet {
+                    println!(
+                        "{prefix}{}  RAM {}%  free {}  idle {}/{} ({busy} busy, skipped)  released ~{}",
+                        if pressured { "pressure" } else { "forced  " },
+                        m.load_pct,
+                        report::bytes(m.avail_mb * 1024 * 1024),
+                        r.trimmed,
+                        loads.len(),
+                        report::mb(r.released_mb)
+                    );
+                }
+            } else {
+                let r = proc::trim(target, *dry_run);
+                if !quiet {
+                    println!(
+                        "{prefix}{}  RAM {}%  free {}  →  trimmed {}/{}  released ~{}",
+                        if pressured { "pressure" } else { "forced  " },
+                        m.load_pct,
+                        report::bytes(m.avail_mb * 1024 * 1024),
+                        r.trimmed,
+                        r.seen,
+                        report::mb(r.released_mb)
+                    );
+                }
+            }
+        } else if !quiet {
+            println!(
+                "{prefix}idle      RAM {}%  free {}  below threshold ({pressure}% / {min_free_mb} MB)",
+                m.load_pct,
+                report::bytes(m.avail_mb * 1024 * 1024)
+            );
+        }
+
+        if *once {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(*interval));
+    }
+}
+
+fn cmd_flags(ctx: &Ctx, preset: flags::Preset, out: Option<String>) {
+    let exe = if ctx.exe.is_empty() {
+        r"C:\Program Files\Yandex\YandexBrowser\Application\browser.exe".to_string()
+    } else {
+        ctx.exe.clone()
+    };
+
+    match out {
+        Some(path) => {
+            let body = flags::launcher_script(&exe, preset);
+            match std::fs::write(&path, body) {
+                Ok(()) => println!("wrote {path}  (preset: {})", preset.name()),
+                Err(e) => {
+                    eprintln!("cannot write {path}: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        None => {
+            println!("preset: {}\n", preset.name());
+            println!("{}", flags::command_line(&exe, preset));
+        }
+    }
+    println!();
+    for note in flags::notes(preset) {
+        println!("  • {note}");
+    }
+}
+
+fn cmd_prune(ctx: &Ctx, level: prune::Level, apply: bool, backup: bool, json: bool) {
+    if ctx.user_data.is_empty() {
+        eprintln!("User Data not found. Pass --user-data.");
+        std::process::exit(1);
     }
 
-    println!();
-    println!("  next: yc report   |   yc trim --once --dry-run   |   yc audit");
+    let user_data = std::path::Path::new(&ctx.user_data);
+    let plan = prune::plan(user_data, &ctx.profile, level);
+
+    if !apply {
+        if json {
+            println!(
+                "{{ \"level\": \"{}\", \"total_bytes\": {}, \"targets\": [",
+                level.name(),
+                plan.total_bytes
+            );
+            for (i, t) in plan.targets.iter().enumerate() {
+                let comma = if i + 1 == plan.targets.len() { "" } else { "," };
+                println!(
+                    "  {{ \"label\": \"{}\", \"bytes\": {} }}{comma}",
+                    t.label.replace('\\', "\\\\"),
+                    t.bytes
+                );
+            }
+            println!("]}}");
+            return;
+        }
+
+        report::header(&format!("Prune plan — level: {}", level.name()));
+        if plan.targets.is_empty() {
+            println!("  Nothing to remove.");
+            return;
+        }
+        for t in &plan.targets {
+            println!("  {:>9}  {}", report::bytes(t.bytes), t.label);
+        }
+        println!();
+        println!(
+            "  Total: {} across {} directories.",
+            report::bytes(plan.total_bytes),
+            plan.targets.len()
+        );
+        println!(
+            "  Dry run. Re-run with --apply to delete, or --apply --backup to move to %TEMP%."
+        );
+        return;
+    }
+
+    if proc::is_running("browser.exe") && is_live_profile(&ctx.user_data) {
+        eprintln!("Refusing: browser.exe is running. Close it — Chromium keeps these files open.");
+        eprintln!("Locked files would be skipped and the delete would be partial.");
+        eprintln!("Working on a copy? Point --user-data at it and this guard steps aside.");
+        std::process::exit(1);
+    }
+
+    let backup_root = std::env::temp_dir().join(format!(
+        "yandex-clean-backup-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    ));
+
+    let result = prune::run(&plan, backup, &backup_root);
+
+    if json {
+        println!(
+            "{{ \"removed\": {}, \"failed\": {}, \"freed_bytes\": {} }}",
+            result.removed, result.failed, result.freed_bytes
+        );
+    } else {
+        report::header("Prune result");
+        println!(
+            "  Removed {} of {} directories, freed {}.",
+            result.removed,
+            plan.targets.len(),
+            report::bytes(result.freed_bytes)
+        );
+        if result.failed > 0 {
+            println!(
+                "  {} directories could not be removed (permissions or locks).",
+                result.failed
+            );
+        }
+        if backup {
+            println!("  Backup kept at: {}", backup_root.display());
+        }
+        println!("  Sites reload slower once, then it is back to normal.");
+    }
 }
+
+fn cmd_tune(ctx: &Ctx, mode: tune::Mode, dry_run: bool, revert: bool) {
+    if ctx.user_data.is_empty() {
+        eprintln!("User Data not found. Pass --user-data.");
+        std::process::exit(1);
+    }
+    let user_data = std::path::Path::new(&ctx.user_data);
+
+    if revert {
+        if tune::revert(user_data, &ctx.profile) {
+            println!("Restored Preferences from the .yc-backup copy.");
+        } else {
+            eprintln!("No backup found for profile {}.", ctx.profile);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    if proc::is_running("browser.exe") && is_live_profile(&ctx.user_data) {
+        eprintln!("Refusing: close the browser first. Chromium rewrites Preferences on exit.");
+        eprintln!("Working on a copy? Point --user-data at it and this guard steps aside.");
+        std::process::exit(1);
+    }
+
+    let changes = tune::apply(user_data, &ctx.profile, mode, dry_run);
+    if changes.is_empty() {
+        eprintln!("Could not read Preferences for profile {}.", ctx.profile);
+        std::process::exit(1);
+    }
+
+    report::header(&format!(
+        "Preferences tune — profile {}, mode {}",
+        ctx.profile,
+        if mode == tune::Mode::Balanced {
+            "balanced"
+        } else {
+            "aggressive"
+        }
+    ));
+
+    for c in &changes {
+        let status = if c.applied {
+            ctx.out.paint(Paint::Green, "set   ")
+        } else {
+            ctx.out.paint(Paint::Yellow, "skip  ")
+        };
+        println!("  {status} {:<46} {}", c.path.join("."), c.note);
+        if dry_run {
+            if let Some(before) = &c.before {
+                println!("         was: {}", truncate(before, 72));
+            }
+            println!("         new: {}", truncate(c.raw, 72));
+        }
+    }
+
+    if dry_run {
+        println!();
+        println!("  Dry run. Nothing written. Drop --dry-run to apply.");
+    } else {
+        println!();
+        println!("  Written. Backup: Preferences.yc-backup — undo with: yc tune --revert");
+        println!("  Start the browser and check yandex://settings/performance.");
+    }
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let head: String = s.chars().take(max).collect();
+        format!("{head}…")
+    }
+}
+
+/// True when the `--user-data` path is the profile the running browser owns.
+/// A copy elsewhere is fair game: that is how you test this safely.
+fn is_live_profile(user_data: &str) -> bool {
+    let live = detect::detect().user_data_string();
+    if live.is_empty() {
+        return false;
+    }
+    let a = std::fs::canonicalize(user_data).ok();
+    let b = std::fs::canonicalize(&live).ok();
+    match (a, b) {
+        (Some(a), Some(b)) => a == b,
+        _ => user_data.eq_ignore_ascii_case(&live),
+    }
+}
+
+fn cmd_bench(_ctx: &Ctx, settle_ms: u64, json: bool) {
+    let settle = Duration::from_millis(settle_ms);
+    println!(
+        "Measuring, trimming, then waiting {} for the browser to pull pages back…",
+        format_args!("{settle_ms} ms")
+    );
+    let b = bench::run("browser.exe", settle);
+
+    if json {
+        println!("{{");
+        println!(
+            "  \"before\": {{ \"processes\": {}, \"resident_mb\": {:.1}, \"private_mb\": {:.1} }},",
+            b.before.processes, b.before.resident_mb, b.before.commit_mb
+        );
+        println!(
+            "  \"after\": {{ \"processes\": {}, \"resident_mb\": {:.1}, \"private_mb\": {:.1} }},",
+            b.after.processes, b.after.resident_mb, b.after.commit_mb
+        );
+        println!("  \"settled\": {{ \"processes\": {}, \"resident_mb\": {:.1}, \"private_mb\": {:.1} }},",
+            b.later.processes, b.later.resident_mb, b.later.commit_mb);
+        println!("  \"released_mb\": {:.1},", b.released_mb);
+        println!("  \"trim_duration_ms\": {}", b.duration.as_millis());
+        println!("}}");
+        return;
+    }
+
+    report::header("Benchmark — trim");
+    println!();
+    println!(
+        "  {:<22} {:>12} {:>12} {:>12}",
+        "", "BEFORE", "AFTER", "+SETTLE"
+    );
+    println!(
+        "  {:<22} {:>12} {:>12} {:>12}",
+        "Resident (Working Set)",
+        report::mb(b.before.resident_mb),
+        report::mb(b.after.resident_mb),
+        report::mb(b.later.resident_mb)
+    );
+    println!(
+        "  {:<22} {:>12} {:>12} {:>12}",
+        "Private commit",
+        report::mb(b.before.commit_mb),
+        report::mb(b.after.commit_mb),
+        report::mb(b.later.commit_mb)
+    );
+    println!(
+        "  {:<22} {:>12} {:>12} {:>12}",
+        "Processes", b.before.processes, b.after.processes, b.later.processes
+    );
+    println!();
+
+    let returned = (b.later.resident_mb - b.after.resident_mb).max(0.0);
+    let commit_delta = b.later.commit_mb - b.before.commit_mb;
+
+    println!("  Trim pass took {} ms.", b.duration.as_millis());
+    println!("  Released {} of resident.", report::mb(b.released_mb));
+    println!(
+        "  After {} ms the browser had pulled back {} — {} of the release survived.",
+        b.settled_ms,
+        report::mb(returned),
+        if b.released_mb > 0.0 {
+            format!("{:.0}%", 100.0 * (b.released_mb - returned) / b.released_mb)
+        } else {
+            "n/a".to_string()
+        }
+    );
+    println!(
+        "  System free RAM: {} before, {} after the settle.",
+        report::bytes(b.before.free_mb * 1024 * 1024),
+        report::bytes(b.later.free_mb * 1024 * 1024)
+    );
+    println!(
+        "  Commit moved by {} — trimming does not reduce real allocation, and should not pretend to.",
+        format_args!("{:+.0} MB", commit_delta)
+    );
+    println!();
+    println!(
+        "  A trim is a pause, not a cure. The cure is fewer processes: yc flags --preset balanced"
+    );
+}
+
+// ---------------------------------------------------------------- main
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
 
-    let cli = match cli::parse(args) {
+    let parsed = match cli::parse(args) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("yc: {e}\n");
@@ -224,28 +648,49 @@ fn main() {
         }
     };
 
-    match cli.command {
+    let (exe, user_data, version) = resolve(&parsed.exe, &parsed.user_data);
+    let ctx = Ctx {
+        exe,
+        user_data,
+        profile: parsed.profile.clone(),
+        out: Out::new(),
+    };
+
+    match &parsed.command {
         Command::Help => print!("{}", cli::usage()),
-        Command::Report { target, json } => cmd_report(&target, json),
-        Command::Trim {
-            target,
-            once,
-            interval,
-            pressure,
-            min_free_mb,
+        Command::Report { target, json } => cmd_report(target, *json),
+        Command::Health { json } => cmd_health(&ctx, *json),
+        Command::Doctor => cmd_doctor(&ctx, &version),
+        Command::Trim { .. } => cmd_trim(&ctx, &parsed.command),
+        Command::Flags { preset, out } => cmd_flags(&ctx, *preset, out.clone()),
+        Command::Prune {
+            level,
+            apply,
+            backup,
+            json,
+            ..
+        } => cmd_prune(&ctx, *level, *apply, *backup, *json),
+        Command::Tune {
+            mode,
             dry_run,
-            quiet,
-        } => cmd_trim(
-            &target,
-            once,
-            interval,
-            pressure,
-            min_free_mb,
-            dry_run,
-            quiet,
-        ),
-        Command::Flags { preset, out } => cmd_flags(&cli.browser_exe, preset, out),
-        Command::Audit => cmd_audit(),
-        Command::Doctor => cmd_doctor(&cli.browser_exe),
+            revert,
+            ..
+        } => cmd_tune(&ctx, *mode, *dry_run, *revert),
+        Command::Bench { settle_ms, json } => cmd_bench(&ctx, *settle_ms, *json),
+        Command::Watch { interval_ms } => {
+            watch::run("browser.exe", Duration::from_millis(*interval_ms))
+        }
+        Command::Gui => {
+            std::process::exit(gui::run());
+        }
+        Command::Audit => {
+            if ctx.user_data.is_empty() || !std::path::Path::new(&ctx.user_data).exists() {
+                eprintln!("User Data not found. Pass --user-data.");
+                std::process::exit(1);
+            }
+            report::header("Profile audit");
+            let info = profile::inspect(std::path::Path::new(&ctx.user_data));
+            report::audit_report(&info);
+        }
     }
 }

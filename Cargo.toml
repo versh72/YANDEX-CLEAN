@@ -1,9 +1,9 @@
 [package]
 name = "yandex-clean"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.75"
-description = "Make Yandex Browser stop eating RAM. Working-set trimmer, flag presets and profile audit for Windows."
+description = "Maintenance and RAM tooling for Yandex Browser on Windows: health score, smart trim, cache cleaner, live monitor, Win32 GUI."
 authors = ["versh72"]
 license = "MIT"
 repository = "https://github.com/versh72/YANDEX-CLEAN"
@@ -22,6 +22,10 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_SystemInformation",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
 ] }
 
 [profile.release]

@@ -1,4 +1,4 @@
-//! Process enumeration, working-set measurement and trimming.
+﻿//! Process enumeration, working-set measurement and trimming.
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, MAX_PATH};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -18,7 +18,6 @@ const MB: f64 = 1024.0 * 1024.0;
 pub struct Proc {
     pub pid: u32,
     pub ppid: u32,
-    pub name: String,
     /// Working set in megabytes — the part currently resident in RAM.
     pub working_set_mb: f64,
     /// Private commit in megabytes — the part the process has actually asked for.
@@ -107,7 +106,6 @@ pub fn find(target: &str) -> Vec<Proc> {
         out.push(Proc {
             pid,
             ppid,
-            name,
             working_set_mb: ws,
             private_mb: private,
         });
@@ -184,4 +182,47 @@ pub fn is_running(target: &str) -> bool {
     snapshot_processes()
         .iter()
         .any(|(_, _, name)| name.to_ascii_lowercase() == want)
+}
+
+/// Trims an explicit set of pids, used by the idle-only path where the decision
+/// was already made from a CPU sample.
+pub fn trim_pids(pids: &[u32], dry_run: bool) -> TrimResult {
+    let mut result = TrimResult::default();
+
+    for &pid in pids {
+        result.seen += 1;
+
+        if dry_run {
+            result.trimmed += 1;
+            if let Some((ws, _)) = memory_of(pid) {
+                result.released_mb += ws;
+            }
+            continue;
+        }
+
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_SET_QUOTA | PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            )
+        };
+        if handle == 0 as HANDLE {
+            continue;
+        }
+
+        let before = memory_of(pid).map(|(ws, _)| ws).unwrap_or(0.0);
+        // SAFETY: handle carries PROCESS_SET_QUOTA and is owned here.
+        let ok = unsafe { EmptyWorkingSet(handle) };
+        // SAFETY: closed exactly once, handle not used afterwards.
+        unsafe { CloseHandle(handle) };
+
+        if ok != 0 {
+            result.trimmed += 1;
+            let after = memory_of(pid).map(|(ws, _)| ws).unwrap_or(0.0);
+            result.released_mb += (before - after).max(0.0);
+        }
+    }
+
+    result
 }
