@@ -89,10 +89,48 @@ pub fn dir_size(path: &Path) -> u64 {
 
 /// Builds the list of directories that would be removed. Read-only.
 pub fn plan(user_data: &Path, profile_name: &str, level: Level) -> Plan {
-    let profile_dir = user_data.join(profile_name);
     let mut plan = Plan::default();
+    add_profile(&mut plan, user_data, profile_name, level);
+    add_root(&mut plan, user_data);
+    finish(plan)
+}
 
-    let mut push = |path: PathBuf, label: &str| {
+/// Every profile directory in this `User Data` root, sorted. A profile is a
+/// directory that owns a `Preferences` file — the same rule Chromium uses.
+pub fn profiles(user_data: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(user_data) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() && path.join("Preferences").exists() {
+                out.push(entry.file_name().to_string_lossy().to_string());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Plan across every profile at once. The root-level caches are counted once,
+/// not once per profile, which is what a naive fold over `plan()` would do.
+pub fn plan_all(user_data: &Path, level: Level) -> Plan {
+    let mut plan = Plan::default();
+    let names = profiles(user_data);
+    if names.is_empty() {
+        add_profile(&mut plan, user_data, "Default", level);
+    } else {
+        for name in &names {
+            add_profile(&mut plan, user_data, name, level);
+        }
+    }
+    add_root(&mut plan, user_data);
+    finish(plan)
+}
+
+fn add_profile(plan: &mut Plan, user_data: &Path, profile_name: &str, level: Level) {
+    let profile_dir = user_data.join(profile_name);
+
+    let mut push = |path: PathBuf, label: String| {
         if !path.exists() {
             return;
         }
@@ -101,25 +139,39 @@ pub fn plan(user_data: &Path, profile_name: &str, level: Level) -> Plan {
             return;
         }
         plan.total_bytes = plan.total_bytes.saturating_add(bytes);
-        plan.targets.push(Target {
-            path,
-            label: label.to_string(),
-            bytes,
-        });
+        plan.targets.push(Target { path, label, bytes });
     };
 
     for rel in CACHE_TARGETS {
-        push(profile_dir.join(rel), &format!("{profile_name}/{rel}"));
-    }
-    for rel in ROOT_TARGETS {
-        push(user_data.join(rel), rel);
+        push(profile_dir.join(rel), format!("{profile_name}/{rel}"));
     }
     if level == Level::Full {
         for rel in FULL_TARGETS {
-            push(profile_dir.join(rel), &format!("{profile_name}/{rel}"));
+            push(profile_dir.join(rel), format!("{profile_name}/{rel}"));
         }
     }
+}
 
+fn add_root(plan: &mut Plan, user_data: &Path) {
+    for rel in ROOT_TARGETS {
+        let path = user_data.join(rel);
+        if !path.exists() {
+            continue;
+        }
+        let bytes = dir_size(&path);
+        if bytes == 0 {
+            continue;
+        }
+        plan.total_bytes = plan.total_bytes.saturating_add(bytes);
+        plan.targets.push(Target {
+            path,
+            label: (*rel).to_string(),
+            bytes,
+        });
+    }
+}
+
+fn finish(mut plan: Plan) -> Plan {
     plan.targets.sort_by_key(|t| std::cmp::Reverse(t.bytes));
     plan
 }

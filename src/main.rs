@@ -16,8 +16,10 @@ mod proc;
 mod profile;
 mod prune;
 mod report;
+mod schedule;
 mod shortcuts;
 mod smart;
+mod stale;
 mod trial;
 mod tune;
 mod watch;
@@ -375,14 +377,28 @@ fn cmd_flags(ctx: &Ctx, preset: flags::Preset, out: Option<String>) {
     }
 }
 
-fn cmd_prune(ctx: &Ctx, level: prune::Level, apply: bool, backup: bool, json: bool) {
+fn cmd_prune(ctx: &Ctx, level: prune::Level, apply: bool, backup: bool, json: bool, all: bool) {
     if ctx.user_data.is_empty() {
         eprintln!("User Data not found. Pass --user-data.");
         std::process::exit(1);
     }
 
     let user_data = std::path::Path::new(&ctx.user_data);
-    let plan = prune::plan(user_data, &ctx.profile, level);
+    let plan = if all {
+        prune::plan_all(user_data, level)
+    } else {
+        prune::plan(user_data, &ctx.profile, level)
+    };
+    let scope = if all {
+        let names = prune::profiles(user_data);
+        if names.is_empty() {
+            "all profiles".to_string()
+        } else {
+            format!("all profiles ({})", names.join(", "))
+        }
+    } else {
+        format!("profile {}", ctx.profile)
+    };
 
     if !apply {
         if json {
@@ -403,7 +419,7 @@ fn cmd_prune(ctx: &Ctx, level: prune::Level, apply: bool, backup: bool, json: bo
             return;
         }
 
-        report::header(&format!("Prune plan — level: {}", level.name()));
+        report::header(&format!("Prune plan — level: {}, {}", level.name(), scope));
         if plan.targets.is_empty() {
             println!("  Nothing to remove.");
             return;
@@ -636,8 +652,148 @@ fn cmd_bench(_ctx: &Ctx, settle_ms: u64, json: bool) {
     );
 }
 
-// ---------------------------------------------------------------- trial
+// ---------------------------------------------------------------- stale
 
+fn cmd_stale(ctx: &Ctx, min_age_days: u64, apply: bool, json: bool) {
+    if ctx.user_data.is_empty() || !std::path::Path::new(&ctx.user_data).exists() {
+        eprintln!("User Data not found. Pass --user-data.");
+        std::process::exit(1);
+    }
+
+    let user_data = std::path::Path::new(&ctx.user_data);
+    let plan = stale::plan(user_data, &ctx.profile, min_age_days);
+
+    if json && !apply {
+        println!(
+            "{{ \"min_age_days\": {min_age_days}, \"total_bytes\": {}, \"findings\": [",
+            plan.total_bytes
+        );
+        for (i, f) in plan.findings.iter().enumerate() {
+            let comma = if i + 1 == plan.findings.len() {
+                ""
+            } else {
+                ","
+            };
+            println!(
+                "  {{ \"label\": \"{}\", \"kind\": \"{}\", \"bytes\": {}, \"files\": {} }}{comma}",
+                f.label.replace('\\', "\\\\").replace('"', "\\\""),
+                f.kind.label(),
+                f.bytes,
+                f.files
+            );
+        }
+        println!("]}}");
+        return;
+    }
+
+    report::header(&format!(
+        "Leftovers — profile {}, age gate {} days",
+        ctx.profile, min_age_days
+    ));
+
+    if plan.findings.is_empty() {
+        println!("  Nothing aged out. Extension folders, dumps and spools are all current.");
+        return;
+    }
+
+    for f in &plan.findings {
+        println!(
+            "  {:>9}  {:<14} {}",
+            report::bytes(f.bytes),
+            f.kind.label(),
+            f.label
+        );
+    }
+    println!();
+    println!(
+        "  Total: {} in {} findings.",
+        report::bytes(plan.total_bytes),
+        plan.findings.len()
+    );
+
+    if !apply {
+        println!("  Dry run. Re-run with --apply to delete.");
+        println!("  The newest version of every extension is never proposed.");
+        return;
+    }
+
+    if proc::is_running("browser.exe") && is_live_profile(&ctx.user_data) {
+        eprintln!("Refusing: close the browser. It rewrites Preferences on exit, so the");
+        eprintln!("reference check would run against a file it is about to replace.");
+        eprintln!("Working on a copy? Point --user-data at it and this guard steps aside.");
+        std::process::exit(1);
+    }
+
+    let result = stale::run(&plan);
+    println!();
+    println!(
+        "  Removed {} of {} findings, freed {}.",
+        result.removed,
+        plan.findings.len(),
+        report::bytes(result.freed_bytes)
+    );
+    if result.failed > 0 {
+        println!(
+            "  {} could not be removed (locked or permission denied) — skipped, not partially written.",
+            result.failed
+        );
+    }
+    println!("  Every extension in use keeps its current version. Restart is not needed.");
+}
+
+// ---------------------------------------------------------------- schedule
+
+fn cmd_schedule(interval: u64, apply: bool, remove: bool) {
+    if remove {
+        match schedule::delete() {
+            Ok(()) => {
+                println!("Removed scheduled task '{}'.", schedule::task_name());
+            }
+            Err(e) => {
+                eprintln!("cannot remove '{}': {e}", schedule::task_name());
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    // The task runs *this* binary, not the browser: trimming is what has to be
+    // running at logon, and the browser must not be started by a background job.
+    let yc = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "yc.exe".to_string());
+
+    report::header(&format!("Scheduled task — {}", schedule::task_name()));
+    match schedule::query() {
+        Some(status) => println!("  state     {status}"),
+        None => println!("  state     not registered"),
+    }
+    println!();
+
+    if !apply {
+        println!("  Would run at every logon as the current user, limited privileges:");
+        println!("    {}", schedule::command_line(&yc, interval));
+        println!();
+        println!("  Dry run. Add --apply to register it. No administrator rights needed.");
+        return;
+    }
+
+    match schedule::create(&yc, interval) {
+        Ok(()) => {
+            println!("  registered  {}", schedule::task_name());
+            println!("  action      {yc} trim --idle --quiet --interval {interval}");
+            println!("  trigger     at logon, /RL LIMITED — no UAC prompt");
+            println!();
+            println!("  Remove with: yc schedule --remove");
+        }
+        Err(e) => {
+            eprintln!("cannot register '{}': {e}", schedule::task_name());
+            std::process::exit(1);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- trial
 fn cmd_trial(ctx: &Ctx, preset: flags::Preset, settle_ms: u64, json: bool, force: bool) {
     if ctx.exe.is_empty() || !std::path::Path::new(&ctx.exe).exists() {
         eprintln!("browser.exe not found. Pass --exe.");
@@ -677,7 +833,7 @@ fn cmd_trial(ctx: &Ctx, preset: flags::Preset, settle_ms: u64, json: bool, force
 
     if !json {
         println!();
-        println!("  Two cold starts, same pages, same machine, throwaway profiles.");
+        println!("  Three cold starts, same pages, same machine, throwaway profiles.");
         println!("  Each arm opens one temporary browser window with 12 tabs, then closes");
         println!("  only that instance. Your own profile and open browser are not touched.");
         println!("  Duration: about {} seconds.", settle_ms * 3 / 1000 + 30);
@@ -698,8 +854,8 @@ fn cmd_trial(ctx: &Ctx, preset: flags::Preset, settle_ms: u64, json: bool, force
         for (i, r) in results.iter().enumerate() {
             let comma = if i + 1 == results.len() { "" } else { "," };
             println!(
-                "  {{ \"label\": \"{}\", \"processes\": {}, \"resident_mb\": {:.1}, \"commit_mb\": {:.1} }}{comma}",
-                r.label, r.processes, r.resident_mb, r.commit_mb
+                "  {{ \"label\": \"{}\", \"processes\": {}, \"resident_mb\": {:.1}, \"commit_mb\": {:.1}, \"peak_commit_mb\": {:.1} }}{comma}",
+                r.label, r.processes, r.resident_mb, r.commit_mb, r.peak_commit_mb
             );
         }
         println!("]}}");
@@ -806,8 +962,8 @@ fn main() {
             apply,
             backup,
             json,
-            ..
-        } => cmd_prune(&ctx, *level, *apply, *backup, *json),
+            all,
+        } => cmd_prune(&ctx, *level, *apply, *backup, *json, *all),
         Command::Tune {
             mode,
             dry_run,
@@ -832,6 +988,16 @@ fn main() {
             path,
             desktop,
         } => cmd_shortcut(&ctx, *preset, path.clone(), *desktop),
+        Command::Stale {
+            min_age_days,
+            apply,
+            json,
+        } => cmd_stale(&ctx, *min_age_days, *apply, *json),
+        Command::Schedule {
+            interval,
+            apply,
+            remove,
+        } => cmd_schedule(*interval, *apply, *remove),
         Command::Audit => {
             if ctx.user_data.is_empty() || !std::path::Path::new(&ctx.user_data).exists() {
                 eprintln!("User Data not found. Pass --user-data.");

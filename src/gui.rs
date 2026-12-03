@@ -57,6 +57,7 @@ const BTN_PRUNE: usize = 1002;
 const BTN_TUNE: usize = 1003;
 const BTN_REFRESH: usize = 1004;
 const BTN_SHORTCUT: usize = 1005;
+const BTN_STALE: usize = 1006;
 const TIMER_ID: usize = 1;
 
 fn wide(s: &str) -> Vec<u16> {
@@ -404,6 +405,24 @@ fn act(hwnd: HWND, id: usize) {
                 )
             }
         }
+        BTN_STALE => {
+            let user_data = detect::detect().user_data_string();
+            let path = std::path::Path::new(&user_data);
+            if !path.exists() {
+                "Leftovers: User Data not found".to_string()
+            } else {
+                let plan = crate::stale::plan(path, "Default", 30);
+                if plan.findings.is_empty() {
+                    "Leftovers: nothing older than 30 days".to_string()
+                } else {
+                    format!(
+                        "Leftovers: {} in {} findings. Apply with: yc stale --apply",
+                        report::bytes(plan.total_bytes),
+                        plan.findings.len()
+                    )
+                }
+            }
+        }
         BTN_TUNE => {
             let user_data = detect::detect().user_data_string();
             let path = std::path::Path::new(&user_data);
@@ -533,10 +552,17 @@ fn layout(hwnd: HWND) {
     unsafe { GetClientRect(hwnd, &mut client) };
     let btn_y = client.bottom - 60;
     let btn_h = 34;
-    let btn_w = ((client.right - 60) / 5).max(90);
-    for (i, id) in [BTN_TRIM, BTN_PRUNE, BTN_TUNE, BTN_SHORTCUT, BTN_REFRESH]
-        .iter()
-        .enumerate()
+    let btn_w = ((client.right - 60) / 6).max(90);
+    for (i, id) in [
+        BTN_TRIM,
+        BTN_PRUNE,
+        BTN_TUNE,
+        BTN_STALE,
+        BTN_SHORTCUT,
+        BTN_REFRESH,
+    ]
+    .iter()
+    .enumerate()
     {
         let child =
             unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetDlgItem(hwnd, *id as i32) };
@@ -604,8 +630,9 @@ pub fn run() -> i32 {
         button(hwnd, BTN_TRIM, "Trim", 24, h - 60, 170, 34);
         button(hwnd, BTN_PRUNE, "Prune plan", 202, h - 60, 170, 34);
         button(hwnd, BTN_TUNE, "Tune", 380, h - 60, 170, 34);
-        button(hwnd, BTN_SHORTCUT, "Make shortcut", 558, h - 60, 170, 34);
-        button(hwnd, BTN_REFRESH, "Refresh", 736, h - 60, 170, 34);
+        button(hwnd, BTN_STALE, "Leftovers", 558, h - 60, 170, 34);
+        button(hwnd, BTN_SHORTCUT, "Make shortcut", 736, h - 60, 170, 34);
+        button(hwnd, BTN_REFRESH, "Refresh", 914, h - 60, 170, 34);
         layout(hwnd);
 
         UI.with(|cell| cell.borrow_mut().sample());

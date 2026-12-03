@@ -51,6 +51,11 @@ pub struct Result {
     pub processes: usize,
     pub resident_mb: f64,
     pub commit_mb: f64,
+    /// Highest commit seen while the pages were still loading. The settled
+    /// figure is the one that matters at the end, but the peak is what the user
+    /// actually experiences during the first minute after opening a session, and
+    /// a preset that merges renderers early shows up here rather than at rest.
+    pub peak_commit_mb: f64,
     pub spawn_ms: u128,
 }
 
@@ -95,8 +100,24 @@ pub fn run_arm(exe: &str, arm: &Arm, urls: &[&str], settle: Duration) -> Result 
     let spawn_ms = started.elapsed().as_millis();
 
     // Give the pages time to actually load: a trial measured during the first
-    // paint would flatter whichever preset starts fastest.
-    std::thread::sleep(settle);
+    // paint would flatter whichever preset starts fastest. Sample on the way, so
+    // the peak is reported next to the settled figure instead of being lost.
+    let mut peak: f64 = 0.0;
+    let samples = 12u32;
+    let step = settle / samples;
+    for _ in 0..samples {
+        std::thread::sleep(step);
+        let (commit, _, _) = proc::measure_pids(&proc::descendants(root));
+        if commit > peak {
+            peak = commit;
+        }
+    }
+    // `Duration / samples` truncates; sleep the remainder so every arm gets the
+    // same window to the millisecond.
+    let sampled = step * samples;
+    if sampled < settle {
+        std::thread::sleep(settle - sampled);
+    }
 
     let pids = proc::descendants(root);
     let (commit, resident, alive) = proc::measure_pids(&pids);
@@ -120,6 +141,7 @@ pub fn run_arm(exe: &str, arm: &Arm, urls: &[&str], settle: Duration) -> Result 
         processes: alive,
         resident_mb: resident,
         commit_mb: commit,
+        peak_commit_mb: peak.max(commit),
         spawn_ms,
     }
 }
@@ -150,14 +172,15 @@ pub fn print(results: &[Result], settle: Duration, urls: usize) {
     );
     println!();
     println!(
-        "  {:<24} {:>10} {:>12} {:>12} {:>10}",
-        "", "PROCESSES", "RESIDENT", "COMMIT", "START"
+        "  {:<24} {:>10} {:>12} {:>12} {:>12} {:>10}",
+        "", "PROCESSES", "PEAK", "RESIDENT", "COMMIT", "START"
     );
     for r in results {
         println!(
-            "  {:<24} {:>10} {:>12} {:>12} {:>9} ms",
+            "  {:<24} {:>10} {:>12} {:>12} {:>12} {:>9} ms",
             r.label,
             r.processes,
+            report::mb(r.peak_commit_mb),
             report::mb(r.resident_mb),
             report::mb(r.commit_mb),
             r.spawn_ms
@@ -176,11 +199,12 @@ pub fn print(results: &[Result], settle: Duration, urls: usize) {
             };
             let resident_delta = candidate.resident_mb - base.resident_mb;
             println!(
-                "  {} vs {}: commit {:+.0} MB ({:+.0}%), resident {:+.0} MB, processes {:+.0}",
+                "  {} vs {}: commit {:+.0} MB ({:+.0}%), peak {:+.0} MB, resident {:+.0} MB, processes {:+.0}",
                 candidate.label,
                 base.label,
                 commit_delta,
                 commit_pct,
+                candidate.peak_commit_mb - base.peak_commit_mb,
                 resident_delta,
                 candidate.processes as f64 - base.processes as f64
             );

@@ -58,6 +58,7 @@ $preferences = @'
       "default_content_setting_values": { "notifications": 1, "geolocation": 1 }
    },
    "performance_tuning": { "high_efficiency_mode": { "state": 0 } },
+   "extensions": { "abcd1234efgh": { "manifest": { "version": "1.0.1" } } },
    "untouched_sibling": { "keep": "me", "nested": { "deep": [1, 2, 3] } }
 }
 '@
@@ -66,6 +67,24 @@ $prefsPath = Join-Path $default "Preferences"
 [System.IO.File]::WriteAllText($prefsPath, $preferences)
 $before = (Get-Item $prefsPath).Length
 Write-Host "   wrote $prefsPath ($before bytes)"
+
+Step "prune plan across every profile"
+$alt = Join-Path $fixture "Profile 1"
+New-Item -ItemType Directory -Path (Join-Path $alt "Cache") -Force | Out-Null
+Set-Content -Path (Join-Path $alt "Preferences") -Value "{}"
+Set-Content -Path (Join-Path $alt "Cache\data_0") -Value ("y" * 8192)
+New-Item -ItemType Directory -Path (Join-Path $default "Cache") -Force | Out-Null
+Set-Content -Path (Join-Path $default "Cache\data_0") -Value ("z" * 4096)
+
+$one = (& $exe prune --user-data $fixture --profile Default --json 2>&1 | Out-String) | ConvertFrom-Json
+$all = (& $exe prune --user-data $fixture --all-profiles --json 2>&1 | Out-String) | ConvertFrom-Json
+Write-Host "   profile Default: $($one.total_bytes) bytes, $($one.targets.Count) targets"
+Write-Host "   all profiles:    $($all.total_bytes) bytes, $($all.targets.Count) targets"
+if ($all.total_bytes -le $one.total_bytes) { throw "--all-profiles did not add the second profile" }
+$labels = $all.targets.label -join "|"
+if ($labels -notmatch "Profile 1/Cache") { throw "second profile missing from the plan" }
+if ($labels -notmatch "Default/Cache") { throw "Default/Cache missing from the plan" }
+if ($one.total_bytes -ge $all.total_bytes) { throw "plans are identical, --all-profiles is a no-op" }
 
 Step "tune --dry-run (no writes)"
 & $exe tune --user-data $fixture --profile Default --dry-run 2>&1 | ForEach-Object { Write-Host "   $_" }
@@ -107,12 +126,52 @@ Write-Host "   target: $($link.TargetPath)"
 Write-Host "   args:   $($link.Arguments)"
 if ($link.Arguments -notmatch "process-per-site") { throw "shortcut lost its arguments" }
 
+Step "stale (old extension copy, orphan folder, aged dump)"
+$extRoot = Join-Path $default "Extensions"
+$current = Join-Path $extRoot "abcd1234efgh\1.0.1"
+$older = Join-Path $extRoot "abcd1234efgh\1.0.0"
+$orphan = Join-Path $extRoot "deadbeefdead\1.0"
+$dumps = Join-Path $fixture "Crashpad\reports"
+foreach ($dir in @($current, $older, $orphan, $dumps)) {
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+}
+Set-Content -Path (Join-Path $orphan "bg.js") -Value "orphan"
+Set-Content -Path (Join-Path $dumps "abc.dmp") -Value "dump"
+# The version ranking is by newest mtime, so the version that must survive is
+# written last. Same ordering a real browser update produces.
+Set-Content -Path (Join-Path $older "payload.js") -Value "old"
+Start-Sleep -Milliseconds 40
+Set-Content -Path (Join-Path $current "payload.js") -Value "new"
+
+$staleJson = & $exe stale --user-data $fixture --profile Default --min-age-days 0 --json 2>&1 | Out-String
+$stalePlan = $staleJson | ConvertFrom-Json
+Write-Host "   findings: $($stalePlan.findings.Count), bytes: $($stalePlan.total_bytes)"
+foreach ($f in $stalePlan.findings) { Write-Host ("   {0,-14} {1}" -f $f.kind, $f.label) }
+if ($stalePlan.findings.Count -ne 4) {
+    throw "expected 4 findings (old version, orphan, dump, metrics spool), got $($stalePlan.findings.Count)"
+}
+if (($stalePlan.findings.kind -join ",") -notmatch "stale version") {
+    throw "the older extension copy was not detected"
+}
+
+Step "stale --apply"
+& $exe stale --user-data $fixture --profile Default --min-age-days 0 --apply 2>&1 |
+    ForEach-Object { Write-Host "   $_" }
+if (Test-Path $older) { throw "old extension version survived" }
+if (Test-Path $orphan) { throw "orphan extension folder survived" }
+if (Test-Path (Join-Path $dumps "abc.dmp")) { throw "aged dump survived" }
+if (-not (Test-Path (Join-Path $current "payload.js"))) { throw "current extension version was deleted" }
+Write-Host "   old copy, orphan and dump gone; 1.0.1 intact"
+
+Step "schedule (dry run, registers nothing)"
+& $exe schedule 2>&1 | ForEach-Object { Write-Host "   $_" }
+
 Step "read-only commands against the live install"
 & $exe health --json 2>&1 | Select-Object -First 4 | ForEach-Object { Write-Host "   $_" }
 & $exe doctor 2>&1 | Select-Object -First 6 | ForEach-Object { Write-Host "   $_" }
 
 Step "jsons"
-foreach ($cmd in @(@("health", "--json"), @("prune", "--json"))) {
+foreach ($cmd in @(@("health", "--json"), @("prune", "--json"), @("stale", "--json"))) {
     $out = & $exe @cmd 2>&1 | Out-String
     $null = $out | ConvertFrom-Json
     Write-Host "   yc $($cmd -join ' '): parses"

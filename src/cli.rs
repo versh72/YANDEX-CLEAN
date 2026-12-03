@@ -41,6 +41,7 @@ pub enum Command {
         apply: bool,
         backup: bool,
         json: bool,
+        all: bool,
     },
     Tune {
         mode: Mode,
@@ -60,6 +61,16 @@ pub enum Command {
         preset: Preset,
         path: Option<String>,
         desktop: bool,
+    },
+    Stale {
+        min_age_days: u64,
+        apply: bool,
+        json: bool,
+    },
+    Schedule {
+        interval: u64,
+        apply: bool,
+        remove: bool,
     },
     Gui,
     Audit,
@@ -263,11 +274,13 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
             let mut apply = false;
             let mut backup = false;
             let mut json = false;
+            let mut all = false;
             while let Some(a) = flags.next() {
                 match a.as_str() {
                     "--apply" => apply = true,
                     "--backup" => backup = true,
                     "--json" => json = true,
+                    "--all-profiles" | "--all" => all = true,
                     "--level" => {
                         let v = flags.next().ok_or("--level needs a value")?;
                         level = Level::parse(&v)
@@ -281,6 +294,7 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
                 apply,
                 backup,
                 json,
+                all,
             }
         }
         "tune" | "u" => {
@@ -371,6 +385,42 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
                 desktop,
             }
         }
+        "stale" | "sl" => {
+            let mut min_age_days = 30;
+            let mut apply = false;
+            let mut json = false;
+            while let Some(a) = flags.next() {
+                match a.as_str() {
+                    "--apply" => apply = true,
+                    "--json" => json = true,
+                    "--min-age-days" => min_age_days = parse_u64("--min-age-days", flags.next())?,
+                    other => return Err(format!("stale: unknown option '{other}'")),
+                }
+            }
+            Command::Stale {
+                min_age_days,
+                apply,
+                json,
+            }
+        }
+        "schedule" | "task" => {
+            let mut interval = 300;
+            let mut apply = false;
+            let mut remove = false;
+            while let Some(a) = flags.next() {
+                match a.as_str() {
+                    "--apply" => apply = true,
+                    "--remove" => remove = true,
+                    "--interval" => interval = parse_u64("--interval", flags.next())?.max(30),
+                    other => return Err(format!("schedule: unknown option '{other}'")),
+                }
+            }
+            Command::Schedule {
+                interval,
+                apply,
+                remove,
+            }
+        }
         "audit" | "a" => Command::Audit,
         "gui" | "g" => Command::Gui,
         "doctor" | "d" => Command::Doctor,
@@ -420,6 +470,7 @@ FIX
     prune [options]        Delete caches. Refuses to run while the browser is open
       --apply              actually delete (dry run otherwise)
       --level <l>          cache (default) | full (also Service Worker caches)
+      --all-profiles       every profile in User Data, not just --profile
       --backup             move to %TEMP% instead of deleting
 
     tune [options]         Patch Preferences: Memory Saver, prediction, autofill
@@ -436,6 +487,16 @@ FIX
       --desktop            put it on the Desktop
       --out <file>         explicit .lnk path
 
+    stale [options]        Old extension copies, orphan folders, aged crash dumps
+      --min-age-days <n>   age gate, default 30 (0 disables the gate)
+      --apply              actually delete (dry run otherwise)
+      --json               machine-readable
+
+    schedule [options]     Autostart of the idle trimmer via Task Scheduler
+      --apply              create the logon task (prints the command otherwise)
+      --interval <sec>     trim period inside the task, default 300
+      --remove             delete the task
+
     trial [options]        Cold-start stock / compact / <preset> on throwaway profiles
       --preset <p>         third arm, default diet
       --settle-ms <ms>     load window per arm, default 20000
@@ -451,6 +512,9 @@ EXAMPLES
     yc health
     yc trial                       # stock vs compact vs diet, same 12 tabs
     yc shortcut --desktop --preset compact
+    yc stale                       # what extension updates left behind
+    yc stale --apply --min-age-days 14
+    yc schedule --apply            # trim on every logon, no admin
     yc prune                       # shows what it would delete
     yc prune --apply --level full
     yc tune --dry-run
