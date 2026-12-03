@@ -1,0 +1,51 @@
+name: Bug report
+description: Что-то не работает или цифры не сходятся
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Перед созданием: прогони `yc doctor` и `yc report` — их вывод решает половину вопросов.
+  - type: input
+    id: yandex-version
+    attributes:
+      label: Версия Yandex Browser
+      description: Правый клик по `browser.exe` → Свойства → Подробно, либо `yandex://version`
+      placeholder: 26.11.1.1152
+    validations:
+      required: true
+  - type: input
+    id: yc-version
+    attributes:
+      label: Версия yc
+      description: Вывод `yc --version`
+      placeholder: yc 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: command
+    attributes:
+      label: Команда
+      options: [report, trim, flags, audit, doctor, другое]
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Что ожидалось
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Что произошло
+      description: Вставь вывод целиком, не пересказывай
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Вывод `yc doctor`
+      render: shell

@@ -1,0 +1,17 @@
+# Build output
+/target
+**/*.rs.bk
+*.pdb
+
+# Generated launchers — users make their own
+yandex-clean.cmd
+*.lnk
+
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# OS
+Thumbs.db
+desktop.ini

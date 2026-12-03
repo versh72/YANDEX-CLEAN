@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-label="Yandex Clean">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0a0e14"/>
+      <stop offset="55%" stop-color="#101722"/>
+      <stop offset="100%" stop-color="#0a0e14"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#ff4d3d"/>
+      <stop offset="100%" stop-color="#ffb02e"/>
+    </linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#2f6b4f"/>
+      <stop offset="100%" stop-color="#4bd08a"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0v40" fill="none" stroke="#1b2432" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="320" fill="url(#bg)"/>
+  <rect width="1200" height="320" fill="url(#grid)" opacity="0.55"/>
+  <rect x="0" y="0" width="1200" height="3" fill="url(#accent)"/>
+
+  <g font-family="Consolas, 'Cascadia Mono', monospace">
+    <text x="72" y="96" fill="#8fa3bf" font-size="15" letter-spacing="5">WINDOWS · RUST · ZERO DEPENDENCIES</text>
+
+    <text x="68" y="176" fill="#e8eef7" font-size="66" font-weight="bold" letter-spacing="-1">yandex</text>
+    <text x="330" y="176" fill="url(#accent)" font-size="66" font-weight="bold" letter-spacing="-1">clean</text>
+
+    <text x="72" y="214" fill="#7f93ac" font-size="19">Make Yandex Browser stop eating RAM — without leaving Yandex Browser.</text>
+
+    <g transform="translate(72, 254)">
+      <text x="0" y="14" fill="#5f7288" font-size="14">before</text>
+      <rect x="72" y="2" width="420" height="16" rx="3" fill="#ff4d3d" opacity="0.85"/>
+      <text x="504" y="14" fill="#ff9d92" font-size="14">2.70 GB / 25 processes</text>
+    </g>
+
+    <g transform="translate(72, 286)">
+      <text x="0" y="14" fill="#5f7288" font-size="14">after</text>
+      <rect x="72" y="2" width="14" height="16" rx="3" fill="url(#bar)"/>
+      <text x="98" y="14" fill="#7ee2a8" font-size="14">90 MB / 25 processes</text>
+    </g>
+
+    <g transform="translate(880, 60)">
+      <rect x="0" y="0" width="250" height="112" rx="10" fill="#0d141d" stroke="#22303f"/>
+      <text x="20" y="30" fill="#5f7288" font-size="12" letter-spacing="2">COMMANDS</text>
+      <text x="20" y="54" fill="#ffb02e" font-size="15">yc report</text>
+      <text x="20" y="76" fill="#ffb02e" font-size="15">yc trim --once</text>
+      <text x="20" y="98" fill="#ffb02e" font-size="15">yc flags --out ...</text>
+    </g>
+  </g>
+</svg>

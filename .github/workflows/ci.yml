@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build / test / clippy
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Build (release)
+        run: cargo build --release --verbose
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          .\target\release\yc.exe --version
+          .\target\release\yc.exe help
+          .\target\release\yc.exe flags --preset minimal
+          .\target\release\yc.exe trim --once --dry-run
+
+      - name: Binary size
+        shell: pwsh
+        run: |
+          $size = (Get-Item .\target\release\yc.exe).Length
+          Write-Host ("yc.exe = {0:N0} bytes" -f $size)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yc-windows-x64
+          path: target/release/yc.exe
+          if-no-files-found: error
