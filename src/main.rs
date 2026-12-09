@@ -4,6 +4,7 @@
 //! run. Every number it prints is measured on the machine it runs on.
 
 mod bench;
+mod cdp;
 mod cli;
 mod console;
 mod detect;
@@ -15,6 +16,7 @@ mod mem;
 mod proc;
 mod profile;
 mod prune;
+mod relief;
 mod report;
 mod schedule;
 mod shortcuts;
@@ -28,6 +30,12 @@ use std::time::Duration;
 
 use cli::{Command, VERSION};
 use console::{Out, Paint};
+
+/// The loopback port `yc flags --debug` and `yc relief --flush` agree on. Fixed
+/// rather than random because the tool has to find it without a discovery scan;
+/// a single well-known port that only listens on 127.0.0.1 is the smaller
+/// surface than probing every listening socket on the machine.
+const DEFAULT_DEBUG_PORT: u16 = 9222;
 
 struct Ctx {
     exe: String,
@@ -348,16 +356,29 @@ fn cmd_trim(ctx: &Ctx, cfg: &Command) {
     }
 }
 
-fn cmd_flags(ctx: &Ctx, preset: flags::Preset, out: Option<String>) {
+fn cmd_flags(ctx: &Ctx, preset: flags::Preset, out: Option<String>, debug: bool) {
     let exe = if ctx.exe.is_empty() {
         r"C:\Program Files\Yandex\YandexBrowser\Application\browser.exe".to_string()
     } else {
         ctx.exe.clone()
     };
+    let extra = if debug {
+        flags::debug_arguments(&ctx.user_data, DEFAULT_DEBUG_PORT)
+    } else {
+        String::new()
+    };
 
     match out {
         Some(path) => {
-            let body = flags::launcher_script(&exe, preset);
+            let mut body = flags::launcher_script(&exe, preset);
+            if debug {
+                // The generated script ends with a newline; splice the extra
+                // arguments onto the `start` line instead of adding a second one.
+                body = body.trim_end().to_string();
+                body.push(' ');
+                body.push_str(&extra);
+                body.push_str("\r\n");
+            }
             match std::fs::write(&path, body) {
                 Ok(()) => println!("wrote {path}  (preset: {})", preset.name()),
                 Err(e) => {
@@ -368,12 +389,23 @@ fn cmd_flags(ctx: &Ctx, preset: flags::Preset, out: Option<String>) {
         }
         None => {
             println!("preset: {}\n", preset.name());
-            println!("{}", flags::command_line(&exe, preset));
+            let line = flags::command_line(&exe, preset);
+            if debug {
+                println!("{line} {extra}");
+            } else {
+                println!("{line}");
+            }
         }
     }
     println!();
     for note in flags::notes(preset) {
         println!("  • {note}");
+    }
+    if debug {
+        println!();
+        println!(
+            "  • --debug opens a DevTools socket on 127.0.0.1:{DEFAULT_DEBUG_PORT}. Any local process that can reach loopback can drive the browser through it while it runs. That is the price of `yc relief --flush`."
+        );
     }
 }
 
@@ -652,6 +684,154 @@ fn cmd_bench(_ctx: &Ctx, settle_ms: u64, json: bool) {
     );
 }
 
+// ---------------------------------------------------------------- relief
+
+fn cmd_relief(ctx: &Ctx, flush: bool, restore: bool, dry_run: bool, json: bool) {
+    if restore {
+        match relief::restore("browser.exe") {
+            Ok(count) => {
+                println!("Returned {count} browser processes to normal memory priority.");
+                println!("Nothing was closed and no tab was touched.");
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if ctx.user_data.is_empty() || !std::path::Path::new(&ctx.user_data).exists() {
+        eprintln!("User Data not found. Pass --user-data.");
+        std::process::exit(1);
+    }
+
+    let user_data = std::path::Path::new(&ctx.user_data);
+
+    if flush && !relief::endpoint_ready(user_data) && !json {
+        println!(
+            "No DevTools endpoint: the running browser was not launched with --remote-debugging-port."
+        );
+        println!("Renderer caches will stay as they are. To enable it, write a shortcut with:");
+        println!();
+        println!(
+            "  yc shortcut --desktop --preset compact --debug    (port {DEFAULT_DEBUG_PORT}, loopback only)"
+        );
+        println!();
+    }
+
+    let outcome = match relief::run(user_data, "browser.exe", dry_run, flush) {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+
+    if json {
+        let targets: Vec<String> = outcome
+            .targets
+            .iter()
+            .map(|t| format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\"")))
+            .collect();
+        println!("{{");
+        println!("  \"dry_run\": {dry_run},");
+        println!("  \"seen\": {},", outcome.seen);
+        println!("  \"idle\": {},", outcome.demoted);
+        println!("  \"busy\": {},", outcome.busy);
+        println!("  \"flushed\": {},", outcome.flushed);
+        println!("  \"flush_failed\": {},", outcome.failed);
+        println!("  \"commit_before_mb\": {:.1},", outcome.commit_before_mb);
+        println!("  \"commit_after_mb\": {:.1},", outcome.commit_after_mb);
+        println!(
+            "  \"resident_before_mb\": {:.1},",
+            outcome.resident_before_mb
+        );
+        println!("  \"resident_after_mb\": {:.1},", outcome.resident_after_mb);
+        println!("  \"targets\": [{}]", targets.join(", "));
+        println!("}}");
+        return;
+    }
+
+    report::header(&format!(
+        "Relief — browser.exe, idle window {} ms",
+        relief::IDLE_WINDOW.as_millis()
+    ));
+
+    println!(
+        "  processes   {} seen — {} idle, {} using CPU (left alone)",
+        outcome.seen, outcome.demoted, outcome.busy
+    );
+    if dry_run {
+        println!("  priority    would demote {} to very low", outcome.demoted);
+    } else {
+        println!(
+            "  priority    {} demoted to very low, reversible with --restore",
+            outcome.demoted
+        );
+    }
+
+    if flush {
+        println!(
+            "  flushed     {} pages, {} refused",
+            outcome.flushed, outcome.failed
+        );
+        if !outcome.targets.is_empty() {
+            let shown: Vec<String> = outcome.targets.iter().take(8).cloned().collect();
+            let more = outcome.targets.len().saturating_sub(shown.len());
+            let tail = if more > 0 {
+                format!(" and {more} more")
+            } else {
+                String::new()
+            };
+            println!("  targets     {}{tail}", shown.join(", "));
+        }
+    }
+
+    if dry_run {
+        println!();
+        println!(
+            "  idle pages  {} resident held by processes nobody is using",
+            report::mb(outcome.idle_resident_mb)
+        );
+        println!("  Dry run: nothing was changed. Drop --dry-run to apply.");
+        return;
+    }
+
+    // A pass that frees nothing is not a failure — the renderers may simply
+    // have been already thin — but printing "-0 MB" would hide that.
+    let trend = |before: f64, after: f64, freed: f64| {
+        if freed > 0.0 {
+            format!("-{}", report::mb(freed))
+        } else if after > before {
+            format!("+{}", report::mb(after - before))
+        } else {
+            "no change".to_string()
+        }
+    };
+
+    println!();
+    println!(
+        "  commit      {} → {}   {}",
+        report::mb(outcome.commit_before_mb),
+        report::mb(outcome.commit_after_mb),
+        trend(
+            outcome.commit_before_mb,
+            outcome.commit_after_mb,
+            outcome.commit_freed_mb()
+        )
+    );
+    println!(
+        "  resident    {} → {}   {}",
+        report::mb(outcome.resident_before_mb),
+        report::mb(outcome.resident_after_mb),
+        trend(
+            outcome.resident_before_mb,
+            outcome.resident_after_mb,
+            outcome.resident_freed_mb()
+        )
+    );
+}
 // ---------------------------------------------------------------- stale
 
 fn cmd_stale(ctx: &Ctx, min_age_days: u64, apply: bool, json: bool) {
@@ -865,12 +1045,28 @@ fn cmd_trial(ctx: &Ctx, preset: flags::Preset, settle_ms: u64, json: bool, force
     trial::print(&results, settle, urls.len());
 }
 
-fn cmd_shortcut(ctx: &Ctx, preset: flags::Preset, path: Option<String>, desktop: bool) {
+fn cmd_shortcut(
+    ctx: &Ctx,
+    preset: flags::Preset,
+    path: Option<String>,
+    desktop: bool,
+    debug: bool,
+) {
     let exe = if ctx.exe.is_empty() {
         eprintln!("browser.exe not found. Pass --exe.");
         std::process::exit(1);
     } else {
         ctx.exe.clone()
+    };
+
+    let arguments = if debug {
+        format!(
+            "{} {}",
+            flags::arguments(preset),
+            flags::debug_arguments(&ctx.user_data, DEFAULT_DEBUG_PORT)
+        )
+    } else {
+        flags::arguments(preset)
     };
 
     let target = match path {
@@ -906,7 +1102,7 @@ fn cmd_shortcut(ctx: &Ctx, preset: flags::Preset, path: Option<String>, desktop:
     match shortcuts::create(
         &target.display().to_string(),
         &exe,
-        &flags::arguments(preset),
+        &arguments,
         &workdir,
         &description,
     ) {
@@ -914,7 +1110,7 @@ fn cmd_shortcut(ctx: &Ctx, preset: flags::Preset, path: Option<String>, desktop:
             println!("wrote {}", target.display());
             println!();
             println!("  Target:    {exe}");
-            println!("  Arguments: {}", flags::arguments(preset));
+            println!("  Arguments: {arguments}");
         }
         Err(e) => {
             eprintln!("cannot write {}: {e}", target.display());
@@ -956,7 +1152,7 @@ fn main() {
         Command::Health { json } => cmd_health(&ctx, *json),
         Command::Doctor => cmd_doctor(&ctx, &version),
         Command::Trim { .. } => cmd_trim(&ctx, &parsed.command),
-        Command::Flags { preset, out } => cmd_flags(&ctx, *preset, out.clone()),
+        Command::Flags { preset, out, debug } => cmd_flags(&ctx, *preset, out.clone(), *debug),
         Command::Prune {
             level,
             apply,
@@ -987,7 +1183,14 @@ fn main() {
             preset,
             path,
             desktop,
-        } => cmd_shortcut(&ctx, *preset, path.clone(), *desktop),
+            debug,
+        } => cmd_shortcut(&ctx, *preset, path.clone(), *desktop, *debug),
+        Command::Relief {
+            flush,
+            restore,
+            dry_run,
+            json,
+        } => cmd_relief(&ctx, *flush, *restore, *dry_run, *json),
         Command::Stale {
             min_age_days,
             apply,

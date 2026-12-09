@@ -145,6 +145,27 @@ pub fn launcher_script(browser_exe: &str, preset: Preset) -> String {
     s
 }
 
+/// Flags that expose the DevTools endpoint on loopback, which is what `yc relief
+/// --flush` needs in order to send a memory-pressure notification into each
+/// renderer.
+///
+/// Three parts, each load-bearing:
+/// - the port, fixed so the tool knows where to look without scanning;
+/// - the address, pinned to loopback so nothing on the network can reach it;
+/// - an explicit `--user-data-dir`, because Chromium refuses to enable remote
+///   debugging on an implicit default profile since M136.
+///
+/// The trade is real and stated once: while the browser runs with this on, any
+/// process on this machine that can open a loopback socket can drive the browser
+/// through the same protocol. It is a local debug socket, not a remote one.
+pub fn debug_arguments(user_data: &str, port: u16) -> String {
+    format!(
+        "--remote-debugging-port={port} \
+         --remote-debugging-address=127.0.0.1 \
+         --user-data-dir=\"{user_data}\""
+    )
+}
+
 /// Honest notes about what the preset costs. Nothing below `diet` costs
 /// anything a user would notice; that is the point of the ladder.
 pub fn notes(preset: Preset) -> Vec<&'static str> {

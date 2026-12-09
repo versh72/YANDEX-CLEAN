@@ -166,6 +166,42 @@ Write-Host "   old copy, orphan and dump gone; 1.0.1 intact"
 Step "schedule (dry run, registers nothing)"
 & $exe schedule 2>&1 | ForEach-Object { Write-Host "   $_" }
 
+Step "relief (dry run only: nothing is demoted here)"
+# A dry run measures and reports; it never calls SetProcessInformation and never
+# opens a DevTools socket. That is what makes it safe to run against the live
+# browser from a test harness.
+$reliefOut = & $exe relief --dry-run 2>&1 | Out-String
+$reliefOut.Trim() -split "`n" | ForEach-Object { Write-Host "   $_" }
+
+$running = (Get-Process browser -ErrorAction SilentlyContinue | Measure-Object).Count
+if ($running -gt 0) {
+    $reliefJson = & $exe relief --dry-run --json 2>&1 | Out-String
+    $r = $reliefJson | ConvertFrom-Json
+    Write-Host "   json: seen=$($r.seen) idle=$($r.idle) busy=$($r.busy)"
+    if ($r.seen -le 0) { throw "relief saw no browser processes" }
+    if ($r.idle + $r.busy -ne $r.seen) { throw "idle + busy does not add up to seen" }
+    # The whole point of the dry run: it must not report a saving it did not
+    # cause, because the browser allocates between any two readings.
+    if ($r.commit_before_mb -ne $r.commit_after_mb) { throw "dry run reported a commit delta" }
+    if ($r.resident_before_mb -ne $r.resident_after_mb) { throw "dry run reported a resident delta" }
+    Write-Host "   dry run reports no delta: honest"
+} else {
+    Write-Host "   no browser running, skipping the measurement checks"
+}
+
+Step "flags --debug carries the loopback endpoint"
+$debugLine = & $exe flags --preset compact --debug 2>&1 | Out-String
+if ($debugLine -notmatch "--remote-debugging-port=9222") { throw "--debug lost the port" }
+if ($debugLine -notmatch "--remote-debugging-address=127.0.0.1") { throw "--debug is not loopback" }
+Write-Host "   port 9222 on loopback, user-data-dir pinned"
+
+$debugLnk = Join-Path $workspace "yc-test-debug.lnk"
+& $exe shortcut --preset compact --debug --out $debugLnk 2>&1 | Out-Null
+$link = $shell.CreateShortcut($debugLnk)
+Write-Host "   shortcut args: $($link.Arguments)"
+if ($link.Arguments -notmatch "--remote-debugging-port") { throw "shortcut --debug lost the endpoint" }
+if ($link.Arguments -notmatch "process-per-site") { throw "shortcut --debug lost the preset flags" }
+
 Step "read-only commands against the live install"
 & $exe health --json 2>&1 | Select-Object -First 4 | ForEach-Object { Write-Host "   $_" }
 & $exe doctor 2>&1 | Select-Object -First 6 | ForEach-Object { Write-Host "   $_" }

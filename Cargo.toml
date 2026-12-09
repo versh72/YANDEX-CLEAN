@@ -1,6 +1,6 @@
 [package]
 name = "yandex-clean"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.75"
 description = "Maintenance and RAM tooling for Yandex Browser on Windows: health score, smart trim, cache cleaner, live monitor, Win32 GUI."

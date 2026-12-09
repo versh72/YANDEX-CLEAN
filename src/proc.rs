@@ -227,6 +227,80 @@ pub fn trim_pids(pids: &[u32], dry_run: bool) -> TrimResult {
     result
 }
 
+// --------------------------------------------------------- memory priority
+
+/// `MEMORY_PRIORITY_INFORMATION` as the kernel expects it: a single ULONG.
+/// The class index is `ProcessMemoryPriority` (0) and is passed as a bare
+/// integer because windows-sys exposes no named constant for it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MemoryPriorityInfo {
+    priority: u32,
+}
+
+const PROCESS_MEMORY_PRIORITY_CLASS: i32 = 0;
+const MEMORY_PRIORITY_VERY_LOW: u32 = 1;
+const MEMORY_PRIORITY_NORMAL: u32 = 5;
+
+/// How eagerly Windows may evict a process's pages. This is a kernel knob, not
+/// a browser feature: nothing is disabled, no tab is closed, no API is
+/// intercepted. A process at `VeryLow` simply loses the fight for standby pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryPriority {
+    VeryLow,
+    Normal,
+}
+
+impl MemoryPriority {
+    fn raw(self) -> u32 {
+        match self {
+            MemoryPriority::VeryLow => MEMORY_PRIORITY_VERY_LOW,
+            MemoryPriority::Normal => MEMORY_PRIORITY_NORMAL,
+        }
+    }
+}
+
+fn with_process_for_write<T>(pid: u32, f: impl FnOnce(HANDLE) -> T) -> Option<T> {
+    use windows_sys::Win32::System::Threading::PROCESS_SET_INFORMATION;
+
+    let handle = unsafe { OpenProcess(PROCESS_SET_INFORMATION, 0, pid) };
+    if handle == 0 as HANDLE {
+        return None;
+    }
+    let result = f(handle);
+    // SAFETY: the handle was opened here and is closed exactly once.
+    unsafe { CloseHandle(handle) };
+    Some(result)
+}
+
+/// Applies a memory priority to every pid in the set. Returns how many accepted
+/// it. A refusal is normal — protected processes and ones that just exited.
+pub fn set_memory_priority(pids: &[u32], priority: MemoryPriority) -> usize {
+    use windows_sys::Win32::System::Threading::SetProcessInformation;
+
+    let info = MemoryPriorityInfo {
+        priority: priority.raw(),
+    };
+    let mut applied = 0;
+
+    for &pid in pids {
+        let ok = with_process_for_write(pid, |handle| unsafe {
+            // SAFETY: the class matches the struct, and the size is that struct.
+            SetProcessInformation(
+                handle,
+                PROCESS_MEMORY_PRIORITY_CLASS,
+                &info as *const MemoryPriorityInfo as *const _,
+                std::mem::size_of::<MemoryPriorityInfo>() as u32,
+            )
+        });
+        if ok == Some(1) {
+            applied += 1;
+        }
+    }
+
+    applied
+}
+
 // ------------------------------------------------------- process topology
 
 /// Every process that descends from `root`, including `root` itself.

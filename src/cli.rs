@@ -28,6 +28,7 @@ pub enum Command {
     Flags {
         preset: Preset,
         out: Option<String>,
+        debug: bool,
     },
     Health {
         json: bool,
@@ -61,6 +62,7 @@ pub enum Command {
         preset: Preset,
         path: Option<String>,
         desktop: bool,
+        debug: bool,
     },
     Stale {
         min_age_days: u64,
@@ -71,6 +73,12 @@ pub enum Command {
         interval: u64,
         apply: bool,
         remove: bool,
+    },
+    Relief {
+        flush: bool,
+        restore: bool,
+        dry_run: bool,
+        json: bool,
     },
     Gui,
     Audit,
@@ -231,8 +239,10 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
         "flags" | "f" => {
             let mut preset = Preset::Compact;
             let mut out = None;
+            let mut debug = false;
             while let Some(a) = flags.next() {
                 match a.as_str() {
+                    "--debug" => debug = true,
                     "--preset" => {
                         let v = flags.next().ok_or("--preset needs a value")?;
                         preset = Preset::parse(&v).ok_or_else(|| {
@@ -245,7 +255,7 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
                     other => return Err(format!("flags: unknown option '{other}'")),
                 }
             }
-            Command::Flags { preset, out }
+            Command::Flags { preset, out, debug }
         }
         "health" | "h" => {
             let mut json = false;
@@ -367,9 +377,11 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
             let mut preset = Preset::Compact;
             let mut path = None;
             let mut desktop = false;
+            let mut debug = false;
             while let Some(a) = flags.next() {
                 match a.as_str() {
                     "--desktop" => desktop = true,
+                    "--debug" => debug = true,
                     "--out" => path = Some(flags.next().ok_or("--out needs a path")?),
                     "--preset" => {
                         let v = flags.next().ok_or("--preset needs a value")?;
@@ -383,6 +395,7 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
                 preset,
                 path,
                 desktop,
+                debug,
             }
         }
         "stale" | "sl" => {
@@ -419,6 +432,27 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
                 interval,
                 apply,
                 remove,
+            }
+        }
+        "relief" | "rl" => {
+            let mut flush = false;
+            let mut restore = false;
+            let mut dry_run = false;
+            let mut json = false;
+            while let Some(a) = flags.next() {
+                match a.as_str() {
+                    "--flush" => flush = true,
+                    "--restore" => restore = true,
+                    "--dry-run" => dry_run = true,
+                    "--json" => json = true,
+                    other => return Err(format!("relief: unknown option '{other}'")),
+                }
+            }
+            Command::Relief {
+                flush,
+                restore,
+                dry_run,
+                json,
             }
         }
         "audit" | "a" => Command::Audit,
@@ -481,15 +515,23 @@ FIX
     flags [options]        Print the launch command line
       --preset <p>         minimal | balanced | compact | lean | diet
       --out <file>         write a .cmd launcher
+      --debug              add the loopback DevTools endpoint that relief --flush needs
 
     shortcut [options]     Write a real .lnk so the flags survive a reboot
       --preset <p>         same presets as flags
       --desktop            put it on the Desktop
       --out <file>         explicit .lnk path
+      --debug              same as above, baked into the shortcut
 
     stale [options]        Old extension copies, orphan folders, aged crash dumps
       --min-age-days <n>   age gate, default 30 (0 disables the gate)
       --apply              actually delete (dry run otherwise)
+      --json               machine-readable
+
+    relief [options]       Demote idle renderers, flush renderer caches
+      --flush              also send a memory-pressure notification via DevTools
+      --restore            put every browser process back to normal priority
+      --dry-run            measure and report, change nothing
       --json               machine-readable
 
     schedule [options]     Autostart of the idle trimmer via Task Scheduler
@@ -512,6 +554,9 @@ EXAMPLES
     yc health
     yc trial                       # stock vs compact vs diet, same 12 tabs
     yc shortcut --desktop --preset compact
+    yc relief                      # demote idle renderers, measure the delta
+    yc relief --flush              # plus a memory-pressure push into each renderer
+    yc relief --restore            # undo the priority change
     yc stale                       # what extension updates left behind
     yc stale --apply --min-age-days 14
     yc schedule --apply            # trim on every logon, no admin
