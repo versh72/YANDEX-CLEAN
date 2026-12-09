@@ -112,7 +112,7 @@ pub fn evaluate(procs: &[Proc], mem: Option<&MemInfo>, profile: Option<&ProfileI
             value: format!("{ext_count:.0} installed"),
             score: score(ext_count, 3.0, 15.0),
             weight: 0.10,
-            fix: "Disable the extensions you do not use daily. Each one runs a content script on every page.",
+            fix: "Each extension adds a content script on every page. Count is the signal: yc report shows what the 9 actually cost.",
         },
         Signal {
             name: "Memory headroom",
