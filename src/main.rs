@@ -11,6 +11,7 @@ mod detect;
 mod flags;
 mod gui;
 mod health;
+mod host;
 mod json;
 mod mem;
 mod proc;
@@ -832,6 +833,93 @@ fn cmd_relief(ctx: &Ctx, flush: bool, restore: bool, dry_run: bool, json: bool) 
         )
     );
 }
+// ---------------------------------------------------------------- host
+
+/// Starts the browser as a supervised child and keeps the memory policy running
+/// for as long as it lives.
+///
+/// This is the command that turns the whole tool into "your browser": the same
+/// executable, the same `User Data` directory, so passwords, cookies, extensions
+/// and the account are not migrated — they are simply still there — while the
+/// process model is decided by the flags and the tick instead of by whatever
+/// Yandex chose.
+fn cmd_host(
+    ctx: &Ctx,
+    preset: flags::Preset,
+    interval: u64,
+    lean: bool,
+    debug: bool,
+    dry_run: bool,
+    quiet: bool,
+) {
+    let exe = if ctx.exe.is_empty() {
+        eprintln!("browser.exe not found. Pass --exe.");
+        std::process::exit(1);
+    } else {
+        ctx.exe.clone()
+    };
+    if ctx.user_data.is_empty() || !std::path::Path::new(&ctx.user_data).exists() {
+        eprintln!("User Data not found. Pass --user-data.");
+        std::process::exit(1);
+    }
+    if interval < 15 {
+        eprintln!("--interval must be at least 15 seconds: the idle window is 800 ms and a");
+        eprintln!("tick more frequent than that would measure itself instead of the browser.");
+        std::process::exit(1);
+    }
+
+    let plan = host::plan(
+        &exe,
+        &ctx.user_data,
+        preset,
+        debug,
+        lean,
+        DEFAULT_DEBUG_PORT,
+    );
+    let tick = Duration::from_secs(interval);
+
+    if dry_run {
+        report::header("Host — what would start");
+        for line in host::describe(&plan, tick, lean) {
+            println!("  {line}");
+        }
+        println!();
+        println!("  Dry run: nothing was started.");
+        return;
+    }
+
+    if !quiet {
+        report::header("Host");
+        println!("  engine      {exe}");
+        println!(
+            "  profile     {}  (same directory, nothing migrated)",
+            ctx.user_data
+        );
+        println!("  preset      {}", preset.name());
+        println!("  policy      every {interval} s");
+        println!("  lean        {}", if lean { "on" } else { "off" });
+        println!();
+    }
+
+    let result = host::supervise(&plan, tick, quiet, |line| {
+        println!("  {}   {line}", report::clock());
+    });
+
+    match result {
+        Ok(ticks) => {
+            if !quiet {
+                println!();
+                println!("  Browser exited. {ticks} policy ticks applied.");
+                println!("  Memory priority stays as it was set; `yc relief --restore` undoes it.");
+            }
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- stale
 
 fn cmd_stale(ctx: &Ctx, min_age_days: u64, apply: bool, json: bool) {
@@ -1191,6 +1279,14 @@ fn main() {
             dry_run,
             json,
         } => cmd_relief(&ctx, *flush, *restore, *dry_run, *json),
+        Command::Host {
+            preset,
+            interval,
+            lean,
+            debug,
+            dry_run,
+            quiet,
+        } => cmd_host(&ctx, *preset, *interval, *lean, *debug, *dry_run, *quiet),
         Command::Stale {
             min_age_days,
             apply,

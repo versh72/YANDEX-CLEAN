@@ -202,6 +202,20 @@ Write-Host "   shortcut args: $($link.Arguments)"
 if ($link.Arguments -notmatch "--remote-debugging-port") { throw "shortcut --debug lost the endpoint" }
 if ($link.Arguments -notmatch "process-per-site") { throw "shortcut --debug lost the preset flags" }
 
+Step "host (dry run, starts nothing)"
+$hostOut = & $exe host --dry-run --lean 2>&1 | Out-String
+$hostOut.Trim() -split "`n" | Select-Object -First 4 | ForEach-Object { Write-Host "   $_" }
+if ($hostOut -notmatch "--user-data-dir=") { throw "host does not pin the profile" }
+if ($hostOut -notmatch "browser\.exe") { throw "host does not name the engine" }
+if ($hostOut -match "--disable-extensions") { throw "host disables extensions" }
+if ($hostOut -match "--disable-sync") { throw "host disables sync" }
+if ($hostOut -notmatch "--process-per-site") { throw "host lost the preset flags" }
+Write-Host "   profile pinned, extensions and sync untouched"
+
+& $exe host --dry-run --interval 5 2>&1 | Out-Null
+if ($LASTEXITCODE -eq 0) { throw "host accepted a 5-second tick" }
+Write-Host "   a 5-second tick is refused, as intended"
+
 Step "read-only commands against the live install"
 & $exe health --json 2>&1 | Select-Object -First 4 | ForEach-Object { Write-Host "   $_" }
 & $exe doctor 2>&1 | Select-Object -First 6 | ForEach-Object { Write-Host "   $_" }

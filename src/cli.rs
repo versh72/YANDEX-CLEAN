@@ -80,6 +80,14 @@ pub enum Command {
         dry_run: bool,
         json: bool,
     },
+    Host {
+        preset: Preset,
+        interval: u64,
+        lean: bool,
+        debug: bool,
+        dry_run: bool,
+        quiet: bool,
+    },
     Gui,
     Audit,
     Doctor,
@@ -455,6 +463,42 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
                 json,
             }
         }
+        "host" => {
+            let mut preset = Preset::Compact;
+            let mut interval = crate::host::DEFAULT_TICK;
+            let mut lean = false;
+            let mut debug = false;
+            let mut dry_run = false;
+            let mut quiet = false;
+            while let Some(a) = flags.next() {
+                match a.as_str() {
+                    "--lean" => lean = true,
+                    "--debug" => debug = true,
+                    "--dry-run" => dry_run = true,
+                    "--quiet" => quiet = true,
+                    "--preset" => {
+                        let v = flags.next().ok_or("--preset needs a value")?;
+                        preset =
+                            Preset::parse(&v).ok_or_else(|| format!("'{v}' is not a preset"))?;
+                    }
+                    "--interval" => {
+                        let v = flags.next().ok_or("--interval needs seconds")?;
+                        interval = v
+                            .parse()
+                            .map_err(|_| format!("'{v}' is not a number of seconds"))?;
+                    }
+                    other => return Err(format!("host: unknown option '{other}'")),
+                }
+            }
+            Command::Host {
+                preset,
+                interval,
+                lean,
+                debug,
+                dry_run,
+                quiet,
+            }
+        }
         "audit" | "a" => Command::Audit,
         "gui" | "g" => Command::Gui,
         "doctor" | "d" => Command::Doctor,
@@ -534,6 +578,14 @@ FIX
       --dry-run            measure and report, change nothing
       --json               machine-readable
 
+    host [options]         Start the browser as a supervised child, keep the policy running
+      --preset <p>         launch flags, default compact
+      --interval <s>       policy tick in seconds, default 120, minimum 15
+      --lean               stop background machinery (see notes below)
+      --debug              add the loopback DevTools endpoint
+      --dry-run            print the exact start line, start nothing
+      --quiet              only report ticks that changed something
+
     schedule [options]     Autostart of the idle trimmer via Task Scheduler
       --apply              create the logon task (prints the command otherwise)
       --interval <sec>     trim period inside the task, default 300
@@ -554,6 +606,8 @@ EXAMPLES
     yc health
     yc trial                       # stock vs compact vs diet, same 12 tabs
     yc shortcut --desktop --preset compact
+    yc host --lean                 # start the browser through the host, same profile
+    yc host --dry-run              # show the start line without starting anything
     yc relief                      # demote idle renderers, measure the delta
     yc relief --flush              # plus a memory-pressure push into each renderer
     yc relief --restore            # undo the priority change

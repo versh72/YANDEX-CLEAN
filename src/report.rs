@@ -24,6 +24,29 @@ pub fn bytes(v: u64) -> String {
     }
 }
 
+pub fn delta(v: f64) -> String {
+    if v == 0.0 {
+        "no change".to_string()
+    } else if v < 0.0 {
+        format!("-{}", mb(v.abs()))
+    } else {
+        format!("+{}", mb(v))
+    }
+}
+
+/// Wall-clock stamp for a long-running command. Taken from the OS rather than
+/// from a formatted `SystemTime`, because a monitor line has to match the clock
+/// the user is looking at, not UTC.
+pub fn clock() -> String {
+    use windows_sys::Win32::Foundation::SYSTEMTIME;
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+
+    // SAFETY: SYSTEMTIME is plain-old-data, and GetLocalTime fills it on return.
+    let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut st) };
+    format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
+}
+
 pub fn bar(value: f64, max: f64, width: usize) -> String {
     if max <= 0.0 {
         return "░".repeat(width);
