@@ -29,7 +29,7 @@ cargo build --release 2>&1 | Where-Object { $_ -match "^error|Finished" } | ForE
 if (-not (Test-Path $exe)) { throw "build produced no binary" }
 
 Step "unit tests"
-$tests = cargo test --release 2>&1 | Where-Object { $_ -match "test result|^error" }
+$tests = cargo test --release --workspace 2>&1 | Where-Object { $_ -match "test result|^error" }
 $tests | ForEach-Object { Write-Host "   $_" }
 if ($tests -notmatch "0 failed") { throw "unit tests failed" }
 
@@ -159,6 +159,31 @@ if ($extTsv -match "2.0.1_0") { throw "the crx suffix leaked into the version" }
 $histTsv = Get-Content (Join-Path $portOut "history.tsv") -Raw
 if ($histTsv -notmatch "https://seen.example/a`t2") { throw "history counter wrong" }
 Write-Host "   exported 3 files, urls, folders and versions intact"
+
+Step "engine (render to PNG, no window)"
+$engineShot = Join-Path $workspace "engine-shot.png"
+Remove-Item $engineShot -Force -ErrorAction SilentlyContinue
+cargo build --release -p yc-engine 2>&1 | Where-Object { $_ -match "^error|Finished" } | ForEach-Object { Write-Host "   $_" }
+$browser = Join-Path $root "target\release\yc-browser.exe"
+if (-not (Test-Path $browser)) { throw "engine binary was not built" }
+& $browser --screenshot $engineShot --width 400 2>&1 | ForEach-Object { Write-Host "   $_" }
+if (-not (Test-Path $engineShot)) { throw "engine wrote no screenshot" }
+$bytes = (Get-Item $engineShot).Length
+Add-Type -AssemblyName System.Drawing
+$img = [System.Drawing.Bitmap]::FromFile($engineShot)
+$width = $img.Width
+$height = $img.Height
+$seen = @{}
+for ($x = 0; $x -lt $width; $x += 7) {
+    for ($y = 0; $y -lt $height; $y += 7) { $seen[$img.GetPixel($x, $y).ToArgb()] = 1 }
+}
+$img.Dispose()
+$distinct = $seen.Keys.Count
+Write-Host "   png ${width}x${height}, $bytes bytes, $distinct distinct colours"
+if ($bytes -lt 5000) { throw "screenshot is suspiciously small" }
+if ($width -lt 300) { throw "viewport width is wrong" }
+# A flat fill would mean layout or paint silently produced nothing.
+if ($distinct -lt 5) { throw "render is a flat rectangle, not a page" }
 
 Step "stale (old extension copy, orphan folder, aged dump)"
 $extRoot = Join-Path $default "Extensions"

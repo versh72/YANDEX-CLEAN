@@ -1,6 +1,6 @@
 [package]
 name = "yandex-clean"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2021"
 rust-version = "1.75"
 description = "Maintenance and RAM tooling for Yandex Browser on Windows: health score, smart trim, cache cleaner, live monitor, Win32 GUI."
@@ -10,6 +10,9 @@ repository = "https://github.com/versh72/YANDEX-CLEAN"
 readme = "README.md"
 keywords = ["yandex", "browser", "memory", "chromium", "windows"]
 categories = ["command-line-utilities", "os::windows-apis"]
+
+[workspace]
+members = ["engine"]
 
 [[bin]]
 name = "yc"

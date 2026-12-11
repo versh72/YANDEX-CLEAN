@@ -1,0 +1,24 @@
+[package]
+name = "yc-engine"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "A browser engine written from scratch in Rust: HTML parser, CSS cascade, block/inline layout, GDI raster backend, PNG output."
+license = "MIT"
+publish = false
+
+[lib]
+name = "yc_engine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "yc-browser"
+path = "src/main.rs"
+
+[dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_LibraryLoader",
+] }

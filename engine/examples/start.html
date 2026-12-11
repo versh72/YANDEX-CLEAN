@@ -1,0 +1,133 @@
+﻿<!doctype html>
+<html>
+<head>
+<title>yc-engine — Rust</title>
+<style>
+body {
+  margin: 0;
+  background: #0f1115;
+  color: #e7e9ee;
+  font-size: 16px;
+}
+.hero {
+  background: #1b1f27;
+  padding: 40px 28px 32px 28px;
+  border-bottom: 1px solid #2c313c;
+}
+.badge {
+  color: #7ee787;
+  font-size: 12px;
+  font-weight: bold;
+}
+h1 {
+  font-size: 30px;
+  color: #ffffff;
+  margin: 10px 0 6px 0;
+}
+h2 {
+  font-size: 19px;
+  color: #ffffff;
+  margin: 0 0 10px 0;
+}
+.sub {
+  color: #9aa3b2;
+  font-size: 15px;
+  margin: 0;
+}
+.wrap {
+  padding: 24px 28px 40px 28px;
+}
+.card {
+  background: #171a21;
+  border: 1px solid #2c313c;
+  padding: 18px;
+  margin: 0 0 14px 0;
+}
+.card p {
+  color: #b9c0cc;
+  font-size: 14px;
+  margin: 6px 0 0 0;
+}
+.metric {
+  color: #7ee787;
+  font-size: 26px;
+  font-weight: bold;
+}
+.metric-label {
+  color: #79818f;
+  font-size: 12px;
+}
+.warn {
+  color: #ffa657;
+  font-size: 13px;
+}
+code {
+  color: #ffa657;
+  font-size: 14px;
+}
+ul {
+  margin: 8px 0 0 0;
+  padding: 0 0 0 20px;
+}
+li {
+  color: #b9c0cc;
+  font-size: 14px;
+  margin: 0 0 6px 0;
+}
+.footer {
+  border-top: 1px solid #2c313c;
+  padding: 18px 28px 28px 28px;
+}
+.footer p {
+  color: #6a7280;
+  font-size: 12px;
+  margin: 0;
+}
+</style>
+</head>
+<body>
+
+<div class="hero">
+  <span class="badge">YC-ENGINE 0.1 — NO CHROMIUM, NO WEBVIEW2</span>
+  <h1>This page is rendered by a Rust engine</h1>
+  <p class="sub">HTML parser, CSS cascade, block and inline layout, GDI raster. Written in this repository, from an empty file.</p>
+</div>
+
+<div class="wrap">
+
+  <div class="card">
+    <span class="metric">1 crate</span><br>
+    <span class="metric-label">DEPENDENCIES — windows-sys ONLY</span>
+    <p>The whole engine links one crate. No Blink, no V8, no Skia, no Electron. Text measuring and rasterising go through GDI, which ships with Windows.</p>
+  </div>
+
+  <div class="card">
+    <span class="metric">3 500 lines</span><br>
+    <span class="metric-label">RUST, ZERO WRAPPER</span>
+    <p>Tokenizer, tree builder, selector matcher, specificity, cascade, inheritance, box tree, margin collapsing, line breaking, PNG encoder — all of it in <code>engine/src</code>.</p>
+  </div>
+
+  <div class="card">
+    <h2>What works right now</h2>
+    <ul>
+      <li>HTML tokenizer with implied tags, entities and raw text elements</li>
+      <li>CSS: type, class, id, descendant and child selectors, inline styles, @media unwrapping</li>
+      <li>Layout: block flow, inline wrapping, padding, borders, auto margins, margin collapsing</li>
+      <li>Paint: background fills, borders, UTF-16 text through GDI, scrolling and a PNG screenshot mode</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <h2>What is next</h2>
+    <p>JavaScript and DOM events, images, floats, tables, and an HTTPS transport. The render pipeline does not change when those land: the stages are separated by data, not by hacks.</p>
+    <p class="warn">https:// pages report a missing TLS layer instead of pretending to load.</p>
+  </div>
+
+</div>
+
+<div class="footer">
+  <p>yc-browser — built in Rust, measured in megabytes.</p>
+</div>
+
+</body>
+</html>
