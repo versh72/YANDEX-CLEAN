@@ -24,6 +24,7 @@
 |---|---|
 | [Честность](#честность-что-измерено-а-что-обещано) | что реально снижает память, а что косметика |
 | [Движок на Rust](#движок-на-rust--engine) | браузер, написанный в этом репозитории с нуля |
+| [Код браузера](#код-браузера--yc-code) | `browser.dll` на 310 MB: читать, считать, править |
 | [Быстрый старт](#быстрый-старт) | три команды от нуля до результата |
 | [Что даёт эффект](#что-даёт-эффект-по-убыванию) | рычаги, отсортированные по замеру |
 | [Команды](#команды) | полный справочник с примерами |
@@ -110,6 +111,70 @@ cargo run --release -p yc-engine --bin yc-browser -- --screenshot page.png --wid
 Один крейт: `windows-sys`. Ни Blink, ни V8, ни Skia, ни Electron, ни tokio. Шрифт и растр — GDI из Windows, PNG пишется вручную (zlib stored-блоками), HTTP — на `std::net::TcpStream`.
 
 Лицензия — MIT: **коммерческое использование бесплатно**, форк и перепродажа разрешены, копирайт сохраняется.
+
+---
+
+## Код браузера — `yc code`
+
+Свой движок — половина ответа. Вторая половина: посмотреть, из чего собран чужой, и не на словах. `browser.dll` у установленного Яндекс Браузера весит **310 MB**, из них **264 MB** — код. `yc code` открывает этот файл напрямую, без запуска браузера, без отладчика и без выгрузки в текст.
+
+```powershell
+yc code info        # версия движка, секции, image base, экспорты
+yc code modules     # какие подсистемы реально вкомпилированы
+yc code strings Chrome/     # grep по 310 MB
+```
+
+Как это выглядит на реальной установке:
+
+```
+Binary
+  path         C:\Program Files\Yandex\YandexBrowser\Application\26.11.2.1267\browser.dll
+  size         310 MB
+  code         264 MB
+  arch         x86-64 (0x8664)
+  image base   0x180000000
+  engine       Chrome/154.0.8037.1267
+  exports      5
+
+Compiled in (translation units found in the image)
+  blink/renderer         732 sources
+  components             414 sources
+  network                 65 sources
+  v8                      51 sources
+  content/browser         42 sources
+  media                   34 sources
+  base                    31 sources
+  content/renderer        30 sources
+  gpu/angle               17 sources
+  skia                    13 sources
+```
+
+Это не метки в заголовке файла: пути вида `..\..\third_party\blink\renderer\core\dom\document.cc` лежат внутри образа, и счёт идёт по ним. По этим строкам видно, что внутри ровно один движок — Chromium 154 — и что Yandex-слой сидит сверху, а не вместо.
+
+### Правка
+
+```powershell
+yc code patch "Yandex Browser" "RustBrowser XL"          # dry run, ничего не пишет
+yc code patch "Yandex Browser" "RustBrowser XL" --apply  # пишет, рядом browser.dll.bak
+```
+
+Dry run печатает каждое вхождение с контекстом вокруг — видно, во что именно ты целишься:
+
+```
+   283805060  ...New Yandex Browser context menu.The new lo...
+   283923887  ...Request making Yandex Browser the system default. The...
+   289912352  ...ce-bfa2-f40593726034....Yandex Browser..freeform........Speech...
+```
+
+Замена обязана совпадать по длине. Строка короче, добитая нулями, обрезала бы следующую за ней — это тихая порча файла вместо правки, и такой режим здесь не предусмотрен.
+
+Проверено на копии: 8 вхождений `yandex-clean` переписаны в `yandex-cl3an`, `strings` подтвердил замену, рядом лёг `patched.exe.bak`.
+
+### Что это даёт и чего не даёт
+
+Даёт: точную версию движка, карту подсистем, поиск любой строки в бинаре и контролируемую запись байт с бэкапом.
+
+Не даёт: пересборки Chromium. Замена строки — это не смена движка: код на 264 MB остаётся прежним, и подпись файла после правки перестаёт сходиться. Для ролика это честный кадр «вот их код, вот мы в нём»; для ежедневного браузера — не трогай установленный `browser.dll`, работай на копии.
 
 ---
 
@@ -674,7 +739,7 @@ powershell -ExecutionPolicy Bypass -File dev\smoke.ps1
 Скрипт собирает релиз, гоняет юнит-тесты, пишет фикстурный `Preferences` в `.workspace\fixture\` (каталог в `.gitignore`), прогоняет на нём `tune --dry-run`, `tune`, проверяет `ConvertFrom-Json`, целостность соседних объектов и откат, создаёт настоящий `.lnk` в `.workspace\`, проверяет его аргументы, гоняет `stale` по фикстуре, проверяет `relief --dry-run` на отсутствие фальшивой дельты и `host --dry-run` на отсутствие запрещённых флагов. К живому профилю обращаются только read-only команды: `health`, `doctor`, `prune` без `--apply`.
 
 ```powershell
-cargo test --release --workspace          # 79 тестов: 44 в yc, 35 в движке
+cargo test --release --workspace          # 84 теста: 49 в yc, 35 в движке
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
@@ -706,6 +771,7 @@ CI на `windows-latest` гоняет fmt, clippy, release-сборку, кор�
 - [x] `host` — браузер под надзирателем: тот же профиль, флаги, тик, `--lean`
 - [x] `port` — что пережило бы смену движка: закладки, URL, расширения; `--export`
 - [x] `engine` — собственный движок на Rust: HTML, CSS, вёрстка, растр, окно, PNG
+- [x] `code` — чтение и правка `browser.dll`: PE, подсистемы, поиск строк, патч
 - [ ] движок: JavaScript и DOM-события
 - [ ] движок: `https://` и картинки
 - [ ] кнопка `Relief` в окне (седьмая кнопка требует пересборки скриншота)

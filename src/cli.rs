@@ -7,6 +7,14 @@ use crate::tune::Mode;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeAction {
+    Info,
+    Modules,
+    Strings,
+    Patch,
+}
+
 #[derive(Debug, Clone)]
 pub enum Command {
     Report {
@@ -93,6 +101,16 @@ pub enum Command {
         export: bool,
         json: bool,
         limit: usize,
+    },
+    Code {
+        action: CodeAction,
+        target: Option<String>,
+        pattern: String,
+        from: String,
+        to: String,
+        apply: bool,
+        limit: usize,
+        json: bool,
     },
     Gui,
     Audit,
@@ -531,6 +549,59 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
                 limit,
             }
         }
+        "code" | "c" => {
+            let sub = flags.next().unwrap_or_else(|| "info".to_string());
+            let action = match sub.as_str() {
+                "info" | "i" => CodeAction::Info,
+                "modules" | "m" => CodeAction::Modules,
+                "strings" | "s" => CodeAction::Strings,
+                "patch" | "p" => CodeAction::Patch,
+                other => return Err(format!("code: unknown action '{other}'")),
+            };
+            let mut target = None;
+            let mut pattern = String::new();
+            let mut from = String::new();
+            let mut to = String::new();
+            let mut apply = false;
+            let mut limit = 40usize;
+            let mut json = false;
+            let mut positional = 0usize;
+            while let Some(flag) = flags.next() {
+                match flag.as_str() {
+                    "--target" | "-t" => {
+                        target = Some(flags.next().ok_or("--target needs a path")?)
+                    }
+                    "--apply" => apply = true,
+                    "--json" => json = true,
+                    "--limit" => {
+                        let v = flags.next().ok_or("--limit needs a number")?;
+                        limit = v.parse().map_err(|_| format!("'{v}' is not a count"))?;
+                    }
+                    other if other.starts_with('-') => {
+                        return Err(format!("code: unknown option '{other}'"))
+                    }
+                    other => {
+                        positional += 1;
+                        match (action, positional) {
+                            (CodeAction::Strings, 1) => pattern = other.to_string(),
+                            (CodeAction::Patch, 1) => from = other.to_string(),
+                            (CodeAction::Patch, 2) => to = other.to_string(),
+                            _ => return Err(format!("code: unexpected argument '{other}'")),
+                        }
+                    }
+                }
+            }
+            Command::Code {
+                action,
+                target,
+                pattern,
+                from,
+                to,
+                apply,
+                limit,
+                json,
+            }
+        }
         "audit" | "a" => Command::Audit,
         "gui" | "g" => Command::Gui,
         "doctor" | "d" => Command::Doctor,
@@ -624,6 +695,16 @@ FIX
       --limit <n>          cap the history list, 0 means all
       --json               machine-readable
 
+    code <action>          Read and rewrite the browser's own binary
+      info                 engine version, sections, exports, image base
+      modules              which subsystems are compiled in, by source path
+      strings <pattern>    grep browser.dll without dumping it
+      patch <old> <new>    rewrite an equal-length byte range (dry run by default)
+        --apply            write it, after copying browser.dll.bak
+        --target <path>    explicit browser.dll, otherwise newest install
+        --limit <n>        cap the match list, default 40
+        --json             machine-readable
+
     schedule [options]     Autostart of the idle trimmer via Task Scheduler
       --apply              create the logon task (prints the command otherwise)
       --interval <sec>     trim period inside the task, default 300
@@ -648,6 +729,9 @@ EXAMPLES
     yc host --dry-run              # show the start line without starting anything
     yc port                        # what is portable: bookmarks, history, extensions
     yc port --export --out port    # write bookmarks.html that any browser imports
+    yc code info                   # engine version and sections, without launching
+    yc code modules                # what is compiled into browser.dll
+    yc code strings Chrome/       # find the exact Chromium build in the image
     yc relief                      # demote idle renderers, measure the delta
     yc relief --flush              # plus a memory-pressure push into each renderer
     yc relief --restore            # undo the priority change

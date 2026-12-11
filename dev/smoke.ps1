@@ -185,6 +185,28 @@ if ($width -lt 300) { throw "viewport width is wrong" }
 # A flat fill would mean layout or paint silently produced nothing.
 if ($distinct -lt 5) { throw "render is a flat rectangle, not a page" }
 
+Step "code (read the installed browser.dll, no launch)"
+$dll = Join-Path $env:ProgramFiles "Yandex\YandexBrowser\Application"
+$binary = $null
+if (Test-Path $dll) {
+    $binary = Get-ChildItem $dll -Recurse -Filter browser.dll -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | Select-Object -First 1
+}
+if ($binary) {
+    $info = & $exe code info --target $binary.FullName --json | Out-String
+    if ($info -notmatch '"chromium":\s*"\d+\.\d+\.\d+') { throw "code info found no engine version" }
+    if ($info -notmatch '"sections":\s*1[0-9]') { throw "code info parsed no section table" }
+    $mods = & $exe code modules --target $binary.FullName --json | Out-String
+    if ($mods -notmatch 'v8') { throw "code modules found no v8 sources" }
+    $hit = & $exe code strings "Yandex Browser" --target $binary.FullName --limit 1 --json | Out-String
+    if ($hit -notmatch 'offset') { throw "code strings matched nothing" }
+    $dry = & $exe code patch "Yandex Browser" "RustBrowser XL" --target $binary.FullName --limit 1 | Out-String
+    if ($dry -notmatch 'dry run') { throw "code patch did not report a dry run" }
+    Write-Host "   engine and sections read from $($binary.Directory.Name)"
+} else {
+    Write-Host "   no Yandex install on this machine, read-only step skipped"
+}
+
 Step "stale (old extension copy, orphan folder, aged dump)"
 $extRoot = Join-Path $default "Extensions"
 $current = Join-Path $extRoot "abcd1234efgh\1.0.1"

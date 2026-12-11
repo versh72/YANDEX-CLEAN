@@ -6,6 +6,7 @@
 mod bench;
 mod cdp;
 mod cli;
+mod code;
 mod console;
 mod detect;
 mod flags;
@@ -1380,6 +1381,36 @@ fn main() {
             json,
             limit,
         } => cmd_port(&ctx, out, *export, *json, *limit),
+        Command::Code {
+            action,
+            target,
+            pattern,
+            from,
+            to,
+            apply,
+            limit,
+            json,
+        } => {
+            let target = target.as_deref();
+            match action {
+                cli::CodeAction::Info => code::cmd_info(target, *json),
+                cli::CodeAction::Modules => code::cmd_modules(target, *json),
+                cli::CodeAction::Strings => {
+                    if pattern.is_empty() {
+                        eprintln!("code strings: pass a pattern");
+                    } else {
+                        code::cmd_strings(target, pattern, *limit, *json);
+                    }
+                }
+                cli::CodeAction::Patch => {
+                    if from.is_empty() || to.is_empty() {
+                        eprintln!("code patch: pass <old> <new>, equal length");
+                    } else {
+                        code::cmd_patch(target, from, to, *apply);
+                    }
+                }
+            }
+        }
         Command::Schedule {
             interval,
             apply,
