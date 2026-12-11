@@ -126,6 +126,40 @@ Write-Host "   target: $($link.TargetPath)"
 Write-Host "   args:   $($link.Arguments)"
 if ($link.Arguments -notmatch "process-per-site") { throw "shortcut lost its arguments" }
 
+Step "port (what survives a change of engine)"
+# Its own tree: the stale step below counts findings in $fixture and must not
+# see extra extension directories.
+$portProfile = Join-Path $workspace "port-fixture\Default"
+Remove-Item (Join-Path $workspace "port-fixture") -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Path $portProfile -Force | Out-Null
+$bookmarksJson = '{"roots":{"bookmark_bar":{"children":[{"name":"Alpha","type":"url","url":"https://alpha.example/x"},{"children":[{"name":"Beta","type":"url","url":"https://beta.example/"}],"name":"Dev","type":"folder"}],"name":"Bookmarks bar","type":"folder"}}}'
+Set-Content -Path (Join-Path $portProfile "Bookmarks") -Value $bookmarksJson -NoNewline
+# A fake History: one URL twice and another once, so the counter is exercised.
+$histBytes = [Text.Encoding]::ASCII.GetBytes("x`0https://seen.example/a`0y`0https://seen.example/a`0z`0https://other.example/")
+[IO.File]::WriteAllBytes((Join-Path $portProfile "History"), $histBytes)
+$portExt = Join-Path $portProfile "Extensions\xy12ab34cd56\2.0.1_0"
+New-Item -ItemType Directory -Path $portExt -Force | Out-Null
+Set-Content -Path (Join-Path $portExt "manifest.json") -Value '{"name":"Fixture Ext","version":"2.0.1"}'
+
+$portJson = & $exe port --user-data (Join-Path $workspace "port-fixture") --profile Default --json 2>&1 | Out-String
+$port = $portJson | ConvertFrom-Json
+Write-Host "   bookmarks: $($port.bookmarks), history: $($port.history_urls), extensions: $($port.extensions)"
+if ($port.bookmarks -ne 2) { throw "expected 2 bookmarks, got $($port.bookmarks)" }
+if ($port.history_urls -ne 2) { throw "expected 2 distinct urls, got $($port.history_urls)" }
+if ($port.extensions -ne 1) { throw "expected 1 extension, got $($port.extensions)" }
+
+$portOut = Join-Path $workspace "port-out"
+& $exe port --user-data (Join-Path $workspace "port-fixture") --profile Default --export --out $portOut 2>&1 | Out-Null
+$bmHtml = Get-Content (Join-Path $portOut "bookmarks.html") -Raw
+if ($bmHtml -notmatch 'HREF="https://alpha.example/x"') { throw "bookmark url missing from the export" }
+if ($bmHtml -notmatch "<H3>Dev</H3>") { throw "folder name missing from the export" }
+$extTsv = Get-Content (Join-Path $portOut "extensions.tsv") -Raw
+if ($extTsv -notmatch "Fixture Ext") { throw "extension name missing from the export" }
+if ($extTsv -match "2.0.1_0") { throw "the crx suffix leaked into the version" }
+$histTsv = Get-Content (Join-Path $portOut "history.tsv") -Raw
+if ($histTsv -notmatch "https://seen.example/a`t2") { throw "history counter wrong" }
+Write-Host "   exported 3 files, urls, folders and versions intact"
+
 Step "stale (old extension copy, orphan folder, aged dump)"
 $extRoot = Join-Path $default "Extensions"
 $current = Join-Path $extRoot "abcd1234efgh\1.0.1"

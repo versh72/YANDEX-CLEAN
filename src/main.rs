@@ -14,6 +14,7 @@ mod health;
 mod host;
 mod json;
 mod mem;
+mod port;
 mod proc;
 mod profile;
 mod prune;
@@ -833,6 +834,87 @@ fn cmd_relief(ctx: &Ctx, flush: bool, restore: bool, dry_run: bool, json: bool) 
         )
     );
 }
+// ---------------------------------------------------------------- port
+
+/// Answers "what can actually be carried to a different engine" with a tool.
+///
+/// Reads the three things a switch would otherwise destroy — bookmark tree,
+/// visited URLs, installed extension ids — and writes them as files any browser
+/// can import. The profile is opened read-only; the output goes to `--out`.
+fn cmd_port(ctx: &Ctx, out: &str, export: bool, json: bool, limit: usize) {
+    if ctx.user_data.is_empty() || !std::path::Path::new(&ctx.user_data).exists() {
+        eprintln!("User Data not found. Pass --user-data.");
+        std::process::exit(1);
+    }
+    let user_data = std::path::Path::new(&ctx.user_data);
+    let data = port::collect(user_data, &ctx.profile, limit);
+
+    if json {
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        println!("{{");
+        println!("  \"profile\": \"{}\",", esc(&ctx.profile));
+        println!("  \"bookmarks\": {},", data.bookmarks.len());
+        println!("  \"history_urls\": {},", data.history.len());
+        println!("  \"history_bytes\": {},", data.history_bytes);
+        println!("  \"extensions\": {},", data.extensions.len());
+        println!("  \"exported\": {export}");
+        println!("}}");
+        return;
+    }
+
+    report::header("Port — what a different engine can inherit");
+    println!("  profile     {}", ctx.profile);
+    println!(
+        "  bookmarks   {} links in {} folders",
+        data.bookmarks.len(),
+        {
+            let mut folders: Vec<&str> = data.bookmarks.iter().map(|b| b.folder.as_str()).collect();
+            folders.sort_unstable();
+            folders.dedup();
+            folders.len()
+        }
+    );
+    println!(
+        "  history     {} distinct URLs recovered from {}",
+        data.history.len(),
+        report::mb(data.history_bytes as f64 / (1024.0 * 1024.0))
+    );
+    println!("  extensions  {}", data.extensions.len());
+    for e in &data.extensions {
+        println!("              {:<34} {:<12} {}", e.id, e.version, e.name);
+    }
+    println!();
+    println!("  Not recoverable from this profile, by design of the store:");
+    println!("    passwords   Login Data is absent — they live in the Yandex account");
+    println!("    cookies     encrypted with an app-bound key, unreadable without the engine");
+    println!("    sessions    tabs, IndexedDB and Local Storage are engine-private formats");
+
+    if !export {
+        println!();
+        println!(
+            "  Dry run. Re-run with --export to write the files, --out <dir> to choose where."
+        );
+        return;
+    }
+
+    match port::write_all(std::path::Path::new(out), &data) {
+        Ok(paths) => {
+            println!();
+            println!("  Written:");
+            for p in paths {
+                println!("    {}", p.display());
+            }
+            println!();
+            println!("  bookmarks.html imports into any browser: Chrome, Firefox, Servo shell.");
+            println!("  history.tsv and extensions.tsv are for your records, not for import.");
+        }
+        Err(e) => {
+            eprintln!("cannot write to {out}: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- host
 
 /// Starts the browser as a supervised child and keeps the memory policy running
@@ -1292,6 +1374,12 @@ fn main() {
             apply,
             json,
         } => cmd_stale(&ctx, *min_age_days, *apply, *json),
+        Command::Port {
+            out,
+            export,
+            json,
+            limit,
+        } => cmd_port(&ctx, out, *export, *json, *limit),
         Command::Schedule {
             interval,
             apply,

@@ -88,6 +88,12 @@ pub enum Command {
         dry_run: bool,
         quiet: bool,
     },
+    Port {
+        out: String,
+        export: bool,
+        json: bool,
+        limit: usize,
+    },
     Gui,
     Audit,
     Doctor,
@@ -499,6 +505,32 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
                 quiet,
             }
         }
+        "port" => {
+            let mut out = "port".to_string();
+            let mut export = false;
+            let mut json = false;
+            let mut limit = 0usize;
+            while let Some(a) = flags.next() {
+                match a.as_str() {
+                    "--export" | "-e" => export = true,
+                    "--json" => json = true,
+                    "--out" => out = flags.next().ok_or("--out needs a directory")?,
+                    "--limit" => {
+                        let v = flags.next().ok_or("--limit needs a number")?;
+                        limit = v
+                            .parse()
+                            .map_err(|_| format!("'{v}' is not a number of URLs"))?;
+                    }
+                    other => return Err(format!("port: unknown option '{other}'")),
+                }
+            }
+            Command::Port {
+                out,
+                export,
+                json,
+                limit,
+            }
+        }
         "audit" | "a" => Command::Audit,
         "gui" | "g" => Command::Gui,
         "doctor" | "d" => Command::Doctor,
@@ -586,6 +618,12 @@ FIX
       --dry-run            print the exact start line, start nothing
       --quiet              only report ticks that changed something
 
+    port [options]         What a different engine could inherit from this profile
+      --export, -e         write bookmarks.html, history.tsv, extensions.tsv
+      --out <dir>          where to write them, default ./port
+      --limit <n>          cap the history list, 0 means all
+      --json               machine-readable
+
     schedule [options]     Autostart of the idle trimmer via Task Scheduler
       --apply              create the logon task (prints the command otherwise)
       --interval <sec>     trim period inside the task, default 300
@@ -608,6 +646,8 @@ EXAMPLES
     yc shortcut --desktop --preset compact
     yc host --lean                 # start the browser through the host, same profile
     yc host --dry-run              # show the start line without starting anything
+    yc port                        # what is portable: bookmarks, history, extensions
+    yc port --export --out port    # write bookmarks.html that any browser imports
     yc relief                      # demote idle renderers, measure the delta
     yc relief --flush              # plus a memory-pressure push into each renderer
     yc relief --restore            # undo the priority change
