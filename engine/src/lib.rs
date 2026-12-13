@@ -10,13 +10,18 @@
 //! Every stage is a plain module with no unsafe except in `paint`, where GDI
 //! needs raw handles. The dependency list is one crate: `windows-sys`.
 
+pub mod crypto;
 pub mod css;
+pub mod ecdsa;
 pub mod html;
 pub mod layout;
 pub mod net;
 pub mod paint;
 pub mod png;
+pub mod rsa;
 pub mod style;
+pub mod tls;
+pub mod x509;
 
 use std::path::{Path, PathBuf};
 
@@ -28,11 +33,11 @@ pub struct Parsed {
     pub sheet: css::Stylesheet,
 }
 
-/// Parses a document and collects its CSS from `<style>` blocks and local
-/// `<link rel="stylesheet">` files. Remote stylesheets are skipped: fetching
-/// them without a TLS layer would silently drop half the styling, and a page
-/// that is missing its CSS is worse than one that says it is.
-pub fn parse_page(source: &str, base: Option<&Path>) -> Parsed {
+/// Parses a document and collects its CSS from `<style>` blocks, local
+/// `<link rel="stylesheet">` files and stylesheets served over the network.
+/// `page_url` is what relative `href`s resolve against, so a site that links
+/// `/w/load.php?..` gets its styling instead of a wall of text.
+pub fn parse_page(source: &str, base: Option<&Path>, page_url: Option<&str>) -> Parsed {
     let doc = html::parse(source);
     let mut css_text = String::new();
 
@@ -64,14 +69,59 @@ pub fn parse_page(source: &str, base: Option<&Path>) -> Parsed {
             let Some(href) = element.attr("href") else {
                 continue;
             };
-            if href.starts_with("http://") || href.starts_with("https://") {
-                continue;
-            }
             let path = resolve_path(base, href);
             if let Ok(text) = std::fs::read_to_string(&path) {
                 css_text.push_str(&text);
                 css_text.push('\n');
             }
+        }
+    }
+
+    // Stylesheets served over the network. This is what separates a page that
+    // looks like a document from a page that looks like a wall of text, and the
+    // TLS layer is already here, so there is no reason to skip them.
+    let mut remote = 0usize;
+    for id in doc.find_all("link") {
+        if remote >= 12 {
+            break;
+        }
+        let Some(element) = doc.element(id) else {
+            continue;
+        };
+        let is_stylesheet = element
+            .attr("rel")
+            .map(|rel| {
+                rel.split_ascii_whitespace()
+                    .any(|r| r.eq_ignore_ascii_case("stylesheet"))
+            })
+            .unwrap_or(false);
+        if !is_stylesheet {
+            continue;
+        }
+        let Some(href) = element.attr("href") else {
+            continue;
+        };
+        let href = href.trim();
+        let target = if href.starts_with("//") {
+            format!("https:{href}")
+        } else if href.starts_with("http://") || href.starts_with("https://") {
+            href.to_string()
+        } else if let Some(page_url) = page_url {
+            // Root-relative and plain-relative hrefs, the common case.
+            net::join_url(page_url, href)
+        } else {
+            continue;
+        };
+        if !target.starts_with("https://") {
+            continue;
+        }
+        match net::fetch_text(&target) {
+            Ok(text) if text.len() < 4 * 1024 * 1024 => {
+                css_text.push_str(&text);
+                css_text.push('\n');
+                remote += 1;
+            }
+            _ => {}
         }
     }
 
@@ -130,7 +180,7 @@ mod tests {
 
     #[test]
     fn style_blocks_reach_the_cascade() {
-        let parsed = parse_page("<style>p { color: red }</style><p>x</p>", None);
+        let parsed = parse_page("<style>p { color: red }</style><p>x</p>", None, None);
         let p = parsed.doc.find_first("p").unwrap();
         let styles = style::compute(&parsed.doc, &parsed.sheet);
         assert_eq!(styles[p].color.r, 255);
