@@ -102,6 +102,10 @@ pub enum Command {
         json: bool,
         limit: usize,
     },
+    Fork {
+        out: String,
+        json: bool,
+    },
     Code {
         action: CodeAction,
         target: Option<String>,
@@ -602,6 +606,18 @@ pub fn parse(args: Vec<String>) -> Result<Cli, String> {
                 json,
             }
         }
+        "fork" => {
+            let mut out = "fork".to_string();
+            let mut json = false;
+            while let Some(flag) = flags.next() {
+                match flag.as_str() {
+                    "--out" | "-o" => out = flags.next().ok_or("--out needs a path")?,
+                    "--json" => json = true,
+                    other => return Err(format!("fork: unknown option '{other}'")),
+                }
+            }
+            Command::Fork { out, json }
+        }
         "audit" | "a" => Command::Audit,
         "gui" | "g" => Command::Gui,
         "doctor" | "d" => Command::Doctor,
@@ -695,6 +711,10 @@ FIX
       --limit <n>          cap the history list, 0 means all
       --json               machine-readable
 
+    fork [options]         Build a self-contained Rust-engine copy of the browser
+      --out <dir>          where to put it, default ./fork
+      --json               machine-readable
+
     code <action>          Read and rewrite the browser's own binary
       info                 engine version, sections, exports, image base
       modules              which subsystems are compiled in, by source path
@@ -729,6 +749,7 @@ EXAMPLES
     yc host --dry-run              # show the start line without starting anything
     yc port                        # what is portable: bookmarks, history, extensions
     yc port --export --out port    # write bookmarks.html that any browser imports
+    yc fork                        # a folder with a Rust browser and your real bookmarks
     yc code info                   # engine version and sections, without launching
     yc code modules                # what is compiled into browser.dll
     yc code strings Chrome/       # find the exact Chromium build in the image

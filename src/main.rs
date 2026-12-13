@@ -10,6 +10,7 @@ mod code;
 mod console;
 mod detect;
 mod flags;
+mod fork;
 mod gui;
 mod health;
 mod host;
@@ -1381,6 +1382,17 @@ fn main() {
             json,
             limit,
         } => cmd_port(&ctx, out, *export, *json, *limit),
+        Command::Fork { out, json } => {
+            let root = std::path::Path::new(&ctx.user_data);
+            if ctx.user_data.is_empty() || !root.exists() {
+                eprintln!("User Data not found. Pass --user-data.");
+                std::process::exit(1);
+            }
+            if let Err(e) = fork::cmd_fork(root, &ctx.profile, out, *json) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
         Command::Code {
             action,
             target,

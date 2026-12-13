@@ -185,6 +185,21 @@ if ($width -lt 300) { throw "viewport width is wrong" }
 # A flat fill would mean layout or paint silently produced nothing.
 if ($distinct -lt 5) { throw "render is a flat rectangle, not a page" }
 
+Step "fork (portable Rust browser over the fixture profile)"
+$forkOut = Join-Path $workspace "fork"
+Remove-Item $forkOut -Recurse -Force -ErrorAction SilentlyContinue
+& $exe fork --out $forkOut --user-data $fixture --profile Default --json | Out-Null
+foreach ($name in @("YandexFork.exe", "home.html", "start.cmd", "README.txt")) {
+    if (-not (Test-Path (Join-Path $forkOut $name))) { throw "fork is missing $name" }
+}
+$forkHtml = Get-Content (Join-Path $forkOut "home.html") -Raw -Encoding UTF8
+if ($forkHtml -notmatch "<h1>Yandex Fork</h1>") { throw "fork home page has no heading" }
+if ($forkHtml -notmatch "<h2>") { throw "fork home page has no sections" }
+$forkJson = & $exe fork --out (Join-Path $workspace "fork2") --user-data $fixture --profile Default --json | Out-String
+if ($forkJson -notmatch '"bookmarks"') { throw "fork json has no bookmark count" }
+Remove-Item (Join-Path $workspace "fork2") -Recurse -Force -ErrorAction SilentlyContinue
+Write-Host "   fork folder built over the fixture profile"
+
 Step "code (read the installed browser.dll, no launch)"
 $dll = Join-Path $env:ProgramFiles "Yandex\YandexBrowser\Application"
 $binary = $null

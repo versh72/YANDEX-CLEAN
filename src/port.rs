@@ -89,37 +89,42 @@ impl<'a> Reader<'a> {
         if !self.bump(b'"') {
             return None;
         }
-        let mut out = String::new();
+        // Bytes are collected raw and decoded once at the end. Decoding each
+        // byte on its own turns every non-ASCII character into two, which is
+        // how "T-Cashback" used to arrive as mojibake.
+        let mut out: Vec<u8> = Vec::new();
         while let Some(b) = self.peek() {
             self.i += 1;
             match b {
-                b'"' => return Some(out),
+                b'"' => return Some(String::from_utf8_lossy(&out).into_owned()),
                 b'\\' => {
                     let esc = self.peek()?;
                     self.i += 1;
                     match esc {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\u{8}'),
-                        b'f' => out.push('\u{c}'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
+                        b'"' => out.push(b'"'),
+                        b'\\' => out.push(b'\\'),
+                        b'/' => out.push(b'/'),
+                        b'b' => out.push(8),
+                        b'f' => out.push(12),
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
                         b'u' => {
                             let hex = self.b.get(self.i..self.i + 4)?;
                             self.i += 4;
                             let code =
                                 u32::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
-                            out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                            let ch = char::from_u32(code).unwrap_or('\u{fffd}');
+                            let mut buf = [0u8; 4];
+                            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
                         }
-                        other => out.push(other as char),
+                        other => out.push(other),
                     }
                 }
-                _ => out.push(b as char),
+                _ => out.push(b),
             }
         }
-        Some(out)
+        Some(String::from_utf8_lossy(&out).into_owned())
     }
 
     /// Consumes one value of any shape. `None` means the document is truncated.
